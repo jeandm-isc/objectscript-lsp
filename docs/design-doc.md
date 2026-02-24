@@ -3,7 +3,7 @@
 ## Status
 
 **Status**: Active Development  
-**Last Updated**: 2025  
+**Last Updated**: 2026-02-24  
 **Authors**: Repository maintainers
 
 ---
@@ -144,6 +144,21 @@ pub struct OverrideIndex {
 **Rationale**: Enables efficient "find implementations" by pre-computing inheritance relationships during indexing rather than traversing on each query.
 
 **Evidence**: `src/override_index.rs:6-15`, `src/global_semantic.rs:260-350`
+
+#### 6. Tree-sitter Node Shape Compatibility (v1.3.6)
+
+The parser integration was updated to match current `tree-sitter-objectscript` node shapes:
+
+- Method body traversal now processes `statement` nodes directly from `method_definition` (instead of relying on `core_method_body_content`).
+- Argument type parsing accepts `return_type` for method arguments and extracts the type node (so `as String` is parsed as `String`).
+- Inheritance parsing reads `class_extends` children by node kind (`class_name` / `identifier`) and ignores bracket nodes.
+- Expression parsing handles `parenthetical_expression` node names used by newer grammar output.
+
+**Rationale**:
+- Keep semantic extraction stable across grammar updates.
+- Avoid brittle positional child indexing where node layouts changed.
+
+**Evidence**: `src/method.rs`, `src/common.rs`, `src/variable.rs`, `src/workspace.rs`
 
 ### Data Flow
 

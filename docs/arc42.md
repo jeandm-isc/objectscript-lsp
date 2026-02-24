@@ -46,6 +46,7 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 | TC-2 | Must support incremental parsing (Tree-sitter) |
 | TC-3 | Must handle concurrent document edits safely |
 | TC-4 | Single binary deployment (Rust, no runtime dependencies) |
+| TC-5 | Must track `tree-sitter-objectscript` grammar node-shape changes across versions |
 
 ### 2.2 Organizational Constraints
 
@@ -107,6 +108,7 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 - **Incremental Parsing**: Tree-sitter's edit/reparse for sub-millisecond updates
 - **Concurrent Safety**: RwLock on ProjectData allows parallel reads, exclusive writes
 - **Workspace Indexing**: Background task (spawn_blocking) to avoid blocking LSP responses
+- **Grammar Compatibility**: Parser walks are written against current node kinds (`statement`, `return_type`, `class_name`) with filtering by kind instead of fixed child positions where possible
 
 ---
 
