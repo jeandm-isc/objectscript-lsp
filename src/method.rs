@@ -201,35 +201,34 @@ impl Method {
                         ));
                     }
                 }
-            } else if node.kind() == "core_method_body_content" {
-                let children = get_node_children(node.clone());
-                for statement in children {
-                    let Some(node) = statement.named_child(0) else {
+            } else if node.kind() == "statement" {
+                let Some(command) = node.named_child(0) else {
                         eprintln!(
                             "Couldn't get statement node child at index 0, statement: {:?}",
-                            statement
+                            node
                         );
                         generic_skipping_statements(
                             "build_method_variables_and_ref",
-                            statement.kind(),
+                            node.kind(),
                             "node",
                         );
                         continue;
-                    }; // actual command
-                    match node.kind() {
+                    }; 
+                    match command.kind() {
                         "command_set" => {
-                            let Some(set_argument) = node.named_child(1) else {
+                            let Some(set_argument) = command.named_child(1) else {
                                 eprintln!(
-                                    "Warning: failed to get child node (index 1) from node: {:?}",
-                                    node.kind()
+                                    "Warning: failed to get child node (index 1) from command node: {:?}",
+                                    command.kind()
                                 );
                                 generic_skipping_statements(
                                     "build_method_variables_and_ref",
-                                    node.kind(),
+                                    command.kind(),
                                     "node",
                                 );
                                 continue;
                             };
+                            // getting set argument variable name and rhs nodes
                             let Some(variable_name_node) = set_argument.named_child(0) else {
                                 eprintln!(
                                     "Warning: failed to get child node (index 0) for node: {:?}",
@@ -242,12 +241,23 @@ impl Method {
                                 );
                                 continue;
                             };
+                            let Some(rhs) = set_argument.named_child(1) else {
+                                eprintln!(
+                                    "Warning: failed to get set argument rhs (index 1) from set_argument node"
+                                );
+                                generic_skipping_statements(
+                                    "build_method_variables_and_ref",
+                                    set_argument.kind(),
+                                    "node",
+                                );
+                                continue;
+                            };
 
-                            let Some(var_name) = content
-                                .get(variable_name_node.byte_range())
-                                .map(str::to_string)
-                            else {
-                                eprintln!("Warning: failed to string from content \n {:?} \n for node {:?}", content, variable_name_node.kind());
+                            let Some(var_name) = get_string_at_byte_range(content, variable_name_node.byte_range()) else {
+                                eprintln!(
+                                    "Warning: failed to get string for node: {:?}",
+                                    variable_name_node
+                                );
                                 generic_skipping_statements(
                                     "build_method_variables_and_ref",
                                     variable_name_node.kind(),
@@ -257,23 +267,11 @@ impl Method {
                             };
 
                             let var_name_range = variable_name_node.range();
-
-                            let Some(set_argument_child) = set_argument.named_child(1) else {
-                                eprintln!(
-                                    "Warning: failed to get set argument child node (index 1) from set_argument node"
-                                );
-                                generic_skipping_statements(
-                                    "build_method_variables_and_ref",
-                                    set_argument.kind(),
-                                    "node",
-                                );
-                                continue;
-                            };
                             if self.is_procedure_block.unwrap_or(true) == false
                                 || self.public_variables_declared.contains(&var_name)
                             {
                                 variables.push(build_variable_from_set_argument_rhs(
-                                    set_argument_child,
+                                    rhs,
                                     var_name,
                                     content,
                                     true,
@@ -281,7 +279,7 @@ impl Method {
                                 ));
                             } else {
                                 variables.push(build_variable_from_set_argument_rhs(
-                                    set_argument_child,
+                                    rhs,
                                     var_name,
                                     content,
                                     false,
@@ -299,7 +297,7 @@ impl Method {
                             continue;
                         }
                     }
-                }
+                
             }
         }
         successful_exit("Method", "build_method_variables_and_ref");

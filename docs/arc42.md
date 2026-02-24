@@ -1,0 +1,379 @@
+# arc42 Architecture Documentation - ObjectScript LSP
+
+## 1. Introduction and Goals
+
+### 1.1 Requirements Overview
+
+ObjectScript LSP is a Language Server Protocol implementation for InterSystems ObjectScript, designed to provide IDE features for any editor supporting LSP (VS Code, Zed, Neovim, etc.).
+
+**Core Features:**
+- **Diagnostics**: Find undefined variables and symbol references
+- **Go-to-Definition**: Navigate to variable and symbol definitions
+- **Go-to-Implementation**: Find method overrides in subclasses
+- **Inheritance Tracking**: Track which methods are overridden and by which subclasses
+
+**Planned Features:**
+- Formatting: Convert dotted statements to block format
+- Strict mode with explicit variable declarations
+- Properties, parameters, relationships, queries, indexes, and other class members
+
+### 1.2 Quality Goals
+
+| Priority | Goal | Description |
+|----------|------|-------------|
+| 1 | Editor Independence | Work with any LSP-compatible editor, not just VS Code |
+| 2 | Incremental Updates | Support real-time editing with incremental parsing |
+| 3 | Correctness | Accurately model ObjectScript semantics (ProcedureBlock, inheritance) |
+| 4 | Performance | Handle workspace indexing without blocking the editor |
+
+### 1.3 Stakeholders
+
+| Role | Expectations |
+|------|--------------|
+| ObjectScript Developers | IDE features comparable to InterSystems Studio |
+| Editor Plugin Authors | Standard LSP compliance for integration |
+| Maintainers | Clean architecture enabling feature additions |
+
+---
+
+## 2. Architecture Constraints
+
+### 2.1 Technical Constraints
+
+| Constraint | Description |
+|------------|-------------|
+| TC-1 | Must use LSP over stdio for editor communication |
+| TC-2 | Must support incremental parsing (Tree-sitter) |
+| TC-3 | Must handle concurrent document edits safely |
+| TC-4 | Single binary deployment (Rust, no runtime dependencies) |
+
+### 2.2 Organizational Constraints
+
+| Constraint | Description |
+|------------|-------------|
+| OC-1 | Uses existing `tree-sitter-objectscript` grammar |
+| OC-2 | Must remain compatible with InterSystems ObjectScript semantics |
+
+### 2.3 Conventions
+
+| Convention | Description |
+|------------|-------------|
+| CV-1 | Rust 2021 edition |
+| CV-2 | Async runtime: Tokio with multi-threaded executor |
+| CV-3 | Locking: `parking_lot` RwLock/Mutex for performance |
+
+---
+
+## 3. System Scope and Context
+
+### 3.1 Business Context
+
+```
+┌─────────────┐     ┌─────────────────────┐     ┌──────────────┐
+│  Developer  │────▶│  Editor/IDE         │────▶│ ObjectScript │
+│             │     │  (VS Code, Zed...)  │     │ LSP Server   │
+└─────────────┘     └─────────────────────┘     └──────────────┘
+                              │                        │
+                              ▼                        ▼
+                    ┌─────────────────┐     ┌─────────────────┐
+                    │ Source Files    │     │ Tree-sitter     │
+                    │ (.cls,.mac,.inc)│     │ Parsing         │
+                    └─────────────────┘     └─────────────────┘
+```
+
+### 3.2 Technical Context
+
+| Interface | Protocol | Description |
+|-----------|----------|-------------|
+| Editor ↔ LSP | LSP over stdio | JSON-RPC messages for requests/notifications |
+| LSP → Tree-sitter | Library API | Parse ObjectScript source into syntax trees |
+| LSP → File System | std::fs | Read workspace files during indexing |
+
+---
+
+## 4. Solution Strategy
+
+### 4.1 Key Decisions
+
+| Decision | Rationale |
+|----------|-----------|
+| Use `tower-lsp` | Mature Rust LSP framework with async support |
+| Use Tree-sitter | Incremental parsing enables real-time updates |
+| Separate Global/Local Semantic Models | Isolate public (workspace-wide) from private (document-local) symbols |
+| Build Override Index | Enable efficient "find implementations" across inheritance hierarchy |
+
+### 4.2 Quality Approach
+
+- **Incremental Parsing**: Tree-sitter's edit/reparse for sub-millisecond updates
+- **Concurrent Safety**: RwLock on ProjectData allows parallel reads, exclusive writes
+- **Workspace Indexing**: Background task (spawn_blocking) to avoid blocking LSP responses
+
+---
+
+## 5. Building Block View
+
+### 5.1 Level 1: System Components
+
+```
+┌────────────────────────────────────────────────────────────────┐
+│                    ObjectScript LSP Server                      │
+├─────────────────┬─────────────────┬─────────────────────────────┤
+│  LSP Layer      │  Backend        │  Project State              │
+│  (lsp.rs)       │  (server.rs)    │  (workspace.rs)             │
+│                 │                 │                             │
+│  - initialize   │  - BackendWrapper│  - ProjectData             │
+│  - didOpen      │  - Backend      │  - GlobalSemanticModel      │
+│  - didChange    │  - projects map │  - LocalSemanticModel       │
+│  - gotoDefinition│               │  - OverrideIndex            │
+│  - gotoImplementation│            │  - ScopeTree                │
+└─────────────────┴─────────────────┴─────────────────────────────┘
+```
+
+### 5.2 Level 2: Semantic Model
+
+```
+GlobalSemanticModel
+├── classes: Vec<Class>              # All class definitions
+├── methods: HashMap<ClassId, Vec<Method>>    # Public methods per class
+├── variables: HashMap<ClassId, Vec<Variable>> # Public variables per class
+├── private: Vec<LocalSemanticModel>  # Per-class local models
+├── class_defs: Vec<ClassGlobalSymbol>        # Class symbol locations
+├── method_defs: HashMap<ClassGlobalSymbolId, Vec<MethodGlobalSymbol>>
+└── variable_defs: HashMap<ClassGlobalSymbolId, Vec<VariableGlobalSymbol>>
+```
+
+### 5.3 Level 2: Data Structures
+
+| Structure | Purpose | Location |
+|-----------|---------|----------|
+| `Class` | Semantic representation of ObjectScript class | `parse_structures.rs:68-98` |
+| `Method` | Semantic representation of method with visibility, return type, variables | `parse_structures.rs:128-153` |
+| `Variable` | Variable with type info and public/private visibility | `parse_structures.rs:185-196` |
+| `ScopeTree` | Lexical scope hierarchy for a document | `scope_tree.rs:50-67` |
+| `OverrideIndex` | Method override relationships across inheritance | `override_index.rs:6-15` |
+
+---
+
+## 6. Runtime View
+
+### 6.1 Initialization Sequence
+
+1. Editor sends `initialize` with workspace folders
+2. LSP creates `ProjectState` for each workspace
+3. Editor sends `initialized`
+4. LSP spawns background task to index each workspace
+5. For each `.cls`/`.mac`/`.inc` file:
+   - Parse with Tree-sitter
+   - Extract class/method/variable definitions
+   - Add to ProjectData
+6. Build inheritance relationships and override index
+
+### 6.2 Document Edit Flow
+
+1. Editor sends `textDocument/didChange` with incremental edits
+2. LSP applies edits to cached content
+3. LSP performs incremental Tree-sitter reparse
+4. LSP updates document in ProjectData
+5. If no parse errors: rebuild semantics for affected document
+
+### 6.3 Go-to-Definition Flow
+
+1. Editor sends `textDocument/definition(uri, position)`
+2. LSP finds syntax node at position
+3. If identifier: determine enclosing method
+4. Check if variable is private (ProcedureBlock) or public
+5. Lookup in ScopeTree (private) or GlobalSemanticModel (public)
+6. Return location(s) to editor
+
+---
+
+## 7. Deployment View
+
+### 7.1 Infrastructure
+
+```
+┌─────────────────────────────────────┐
+│           Developer Machine          │
+│                                     │
+│  ┌─────────────┐    ┌─────────────┐ │
+│  │   Editor    │◀──▶│ objectscript│ │
+│  │  (VS Code)  │    │ -lsp binary │ │
+│  └─────────────┘    └─────────────┘ │
+│                            │        │
+│                            ▼        │
+│                    ┌─────────────┐  │
+│                    │ Workspace   │  │
+│                    │ (.cls files)│  │
+│                    └─────────────┘  │
+└─────────────────────────────────────┘
+```
+
+### 7.2 Build and Distribution
+
+- **Build**: `cargo build --release`
+- **Output**: Single binary `target/release/objectscript-lsp`
+- **Dependencies**: None at runtime (statically linked)
+
+---
+
+## 8. Cross-cutting Concepts
+
+### 8.1 Symbol Identification
+
+Symbols are identified using typed index wrappers:
+- `ClassId(usize)` - Index into `GlobalSemanticModel::classes`
+- `PublicMethodId(usize)` - Index into per-class method vec
+- `PrivateMethodId(usize)` - Index into `LocalSemanticModel::methods`
+- `ClassGlobalSymbolId(usize)` - Index into `class_defs` for location info
+
+### 8.2 Public vs Private Scoping
+
+ObjectScript's `ProcedureBlock` keyword determines variable scoping:
+- **ProcedureBlock (default)**: Variables are private to the method unless explicitly declared with `Public`
+- **Not ProcedureBlock**: Variables are public/global by default
+
+The LSP tracks this at both class and method levels, with method keywords overriding class defaults.
+
+### 8.3 Inheritance Resolution
+
+The `OverrideIndex` tracks:
+- `effective_public_methods`: For each class, which method implementation is visible
+- `overrides`: Which superclass method a subclass method overrides
+- `overridden_by`: Which subclass methods override a given superclass method
+
+Inheritance direction (`left` vs `right`) determines conflict resolution.
+
+### 8.4 Logging and Debugging
+
+All major functions use structured logging via helper functions:
+- `start_of_function(module, fn_name)`: Entry logging
+- `successful_exit(module, fn_name)`: Normal exit logging
+- `generic_exit_statements(module, fn_name)`: Early return logging
+- `generic_skipping_statements(fn_name, value, context)`: Skip item logging
+
+---
+
+## 9. Architecture Decisions
+
+### ADR-1: Tree-sitter for Parsing
+
+**Context**: Need incremental parsing for real-time editor updates.
+
+**Decision**: Use Tree-sitter with `tree-sitter-objectscript` grammar.
+
+**Consequences**: 
+- (+) Sub-millisecond incremental parses
+- (+) Robust error recovery during editing
+- (-) Grammar maintenance required for language changes
+
+### ADR-2: Separate Global and Local Semantic Models
+
+**Context**: ObjectScript has both public (workspace-visible) and private (method-local) symbols.
+
+**Decision**: Split semantic storage into `GlobalSemanticModel` (public) and `LocalSemanticModel` (private per class).
+
+**Consequences**:
+- (+) Clear separation matches language semantics
+- (+) Efficient lookup for different visibility levels
+- (-) Requires coordination during document updates
+
+### ADR-3: Index-Based Symbol References
+
+**Context**: Need stable references to classes/methods/variables across updates.
+
+**Decision**: Use typed index wrappers (`ClassId`, `PublicMethodId`, etc.) pointing into Vec storage.
+
+**Consequences**:
+- (+) Fast O(1) lookup
+- (+) Type safety prevents mixing IDs
+- (-) Document deletion leaves holes (handled via `active` flag)
+
+---
+
+## 10. Quality Requirements
+
+### 10.1 Quality Tree
+
+```
+Quality
+├── Functionality
+│   ├── Go-to-Definition accuracy
+│   └── Override tracking correctness
+├── Performance
+│   ├── Incremental parse time < 10ms
+│   └── Workspace indexing in background
+├── Usability
+│   └── Standard LSP compliance
+└── Maintainability
+    └── Modular semantic model design
+```
+
+### 10.2 Quality Scenarios
+
+| ID | Scenario | Response |
+|----|----------|----------|
+| QS-1 | Developer types in a 1000-line file | Incremental parse completes < 10ms |
+| QS-2 | Developer requests go-to-definition on variable | Returns correct location(s) within 50ms |
+| QS-3 | Workspace with 100 classes opens | Indexing completes in background < 5s |
+
+---
+
+## 11. Risks and Technical Debt
+
+### 11.1 Identified Risks
+
+| Risk | Probability | Impact | Mitigation |
+|------|-------------|--------|------------|
+| Grammar drift from InterSystems updates | Medium | High | Monitor ObjectScript releases |
+| Memory usage for large workspaces | Low | Medium | Consider lazy loading |
+| Complex inheritance cycles | Low | Medium | Cycle detection in DFS |
+
+### 11.2 Technical Debt
+
+| Item | Description | Priority |
+|------|-------------|----------|
+| TD-1 | `.mac`/`.inc` files have placeholder support | High |
+| TD-2 | Properties, parameters not implemented | Medium |
+| TD-3 | No diagnostic publishing yet | Medium |
+| TD-4 | Limited error recovery in semantic building | Low |
+
+---
+
+## 12. Glossary
+
+| Term | Definition |
+|------|------------|
+| **ObjectScript** | InterSystems proprietary language for database/application development |
+| **ProcedureBlock** | Method keyword determining variable scoping (default: private) |
+| **LSP** | Language Server Protocol - standardized IDE feature protocol |
+| **Tree-sitter** | Incremental parsing library with error recovery |
+| **Override Index** | Data structure tracking method inheritance relationships |
+| **GlobalSemanticModel** | Workspace-wide storage for public symbols |
+| **LocalSemanticModel** | Per-class storage for private methods/variables |
+| **ScopeTree** | Per-document lexical scope hierarchy |
+
+---
+
+## Assumptions
+
+1. `.cls` files are the primary focus; `.mac`/`.inc` support is secondary
+2. Single workspace per project (no multi-root workspace support yet)
+3. All files are UTF-8 encoded
+4. Editor sends incremental text changes (not full file on each edit)
+
+## Open Questions
+
+1. How to handle generated code (e.g., from XData blocks)?
+2. Should cross-workspace symbol lookup be supported?
+3. How to surface diagnostic information to the editor?
+
+## Evidence
+
+| Section | Source Files | Lines |
+|---------|--------------|-------|
+| 2.1 Constraints | `Cargo.toml`, `src/main.rs` | All |
+| 5.1 Components | `src/server.rs`, `src/lsp.rs` | 15-195, 67-420 |
+| 5.2 Semantic Model | `src/global_semantic.rs` | 14-27 |
+| 6.1 Initialization | `src/server.rs:102-195`, `src/lsp.rs:141-161` | - |
+| 8.2 Scoping | `src/workspace.rs:802-880` | - |
+| 8.3 Inheritance | `src/global_semantic.rs:260-350`, `src/override_index.rs` | - |

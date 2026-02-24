@@ -8,41 +8,8 @@ mod tests {
     use tower_lsp::lsp_types::Url;
     use tree_sitter::Parser;
     use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT;
+    use crate::common::{get_keyword, handle_method_keywords};
 
-//     PRINTING PARAMS: DidChangeTextDocumentParams {
-//     text_document: VersionedTextDocumentIdentifier {
-//     uri: Url {
-//     scheme: "file",
-//     cannot_be_a_base: false,
-//     username: "",
-//     password: None,
-//     host: None,
-//     port: None,
-//     path: "/Users/hkimura/rust/test.cls",
-//     query: None,
-//     fragment: None,
-// },
-// version: 2,
-// },
-// content_changes: [
-// TextDocumentContentChangeEvent {
-// range: Some(
-// Range {
-// start: Position {
-// line: 20,
-// character: 0,
-// },
-// end: Position {
-// line: 20,
-// character: 4,
-// },
-// },
-// ),
-// range_length: None,
-// text: "",
-// },
-// ],
-// }
     fn parse_cls(code: &str) -> tree_sitter::Tree {
         let mut parser = Parser::new();
         parser
@@ -69,6 +36,26 @@ mod tests {
 
         let _ = backend.index_workspace(&uri).await;
         (backend, uri)
+    }
+
+    #[test]
+    fn test_keywords() {
+        let code = r#"
+        Class Demo.Test
+        {
+          Method newVarChange() [ProcedureBlock=1] {
+            set x = 2
+            w x
+          }
+        }
+        "#;
+        let tree = parse_cls(code);
+        let private_keyword = get_keyword("method_keyword", "private");
+        let node = tree.root_node().named_child(0).unwrap().named_child(2).unwrap().named_child(0).unwrap().named_child(0).unwrap().named_child(1).unwrap().named_child(2).unwrap();
+        let result = handle_method_keywords(node,code);
+        println!("{:?}", result);
+        // println!("{:?}", code[node.byte_range()].to_string());
+
     }
 
     #[tokio::test]

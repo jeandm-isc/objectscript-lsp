@@ -80,8 +80,13 @@ pub fn build_variable_from_argument(
     let mut property_refs = Vec::new();
     // each node is an argument
     for node in children[1..].iter() {
-        if node.kind() == "argument_type" {
-            if let Some(type_name_node) = node.named_child(1) {
+        if node.kind() == "return_type" {
+            // In newer grammar versions, argument type is represented as `return_type` and the
+            // typename is the last named child (without the `as` keyword text).
+            let type_name_node = node
+                .named_child(node.named_child_count().saturating_sub(1))
+                .or_else(|| node.named_child(0));
+            if let Some(type_name_node) = type_name_node {
                 if let Some(typename) =
                     get_string_at_byte_range(content, type_name_node.byte_range())
                 {
@@ -99,7 +104,10 @@ pub fn build_variable_from_argument(
                     continue;
                 }
             } else {
-                eprintln!("Warning: failed to get node child at index 1, expected type name node to be there. Node (argument_type) is {:?}", node);
+                eprintln!(
+                    "Warning: failed to get type name node from argument type node {:?}",
+                    node
+                );
                 generic_skipping_statements("build_variable_from_argument", node.kind(), "Node");
                 continue;
             }

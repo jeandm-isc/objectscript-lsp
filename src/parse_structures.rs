@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hash::Hash;
+use tower_lsp::lsp_types::Url;
 use tree_sitter::Range;
 
 /// Stores the Index into `GlobalSemanticModel::classes`.
@@ -181,32 +182,32 @@ pub struct ClassMethodCall {
     pub is_public: bool,
 }
 
-/// TODO: IMPORTANT: For validating oref methods,
-/// if the method doesn't exist, we need to check
-/// the properties. It may be a subscript into a
-/// property
-///
-/// This struct should be used for values where a
-/// known oref (Registered object) is calling a
-/// method
-///
-/// Parsed representation of an OREF (object reference) method call.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OrefMethodCall {
-    pub name: String,
-    pub class_name: String,
-    pub method_name: String,
-    pub is_public: bool,
-}
-
-/// Parsed representation of an OREF creation site (e.g., `##class(X).%New()` assignment).
-/// Example: set person=##class(Sample.Person).%New()
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Oref {
-    pub name: String,
-    pub class_name: String,
-    pub is_public: bool,
-}
+// /// TODO: IMPORTANT: For validating oref methods,
+// /// if the method doesn't exist, we need to check
+// /// the properties. It may be a subscript into a
+// /// property
+// ///
+// /// This struct should be used for values where a
+// /// known oref (Registered object) is calling a
+// /// method
+// ///
+// /// Parsed representation of an OREF (object reference) method call.
+// #[derive(Clone, Debug, Eq, PartialEq)]
+// pub struct OrefMethodCall {
+//     pub name: String,
+//     pub class_name: String,
+//     pub method_name: String,
+//     pub is_public: bool,
+// }
+//
+// /// Parsed representation of an OREF creation site (e.g., `##class(X).%New()` assignment).
+// /// Example: set person=##class(Sample.Person).%New()
+// #[derive(Clone, Debug, Eq, PartialEq)]
+// pub struct Oref {
+//     pub name: String,
+//     pub class_name: String,
+//     pub is_public: bool,
+// }
 
 /// Semantic representation of a variable discovered in a method.
 #[derive(Clone, Debug, Eq, PartialEq)]

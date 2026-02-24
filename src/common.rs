@@ -506,7 +506,7 @@ pub fn find_var_type_from_expression(node: Node, content: &str) -> Vec<VarType> 
         generic_exit_statements("COMMON (no struct)", "find_var_type_from_expression");
         return Vec::new();
     };
-    if node_child.kind() == "_parenthetical_expression" {
+    if node_child.kind() == "parenthetical_expression" {
         let expression = match children.get(0).and_then(|c| c.named_child(0)) {
             Some(expr) => expr,
             None => {
@@ -629,7 +629,6 @@ pub fn get_keyword(keyword_type: &str, filter: &str) -> String {
             for t in types {
                 if let Some(ty) = t.get("type").and_then(Value::as_str) {
                     if ty.contains(filter) {
-                        // successful_exit("COMMON (no struct)", "get_keyword");
                         return ty.to_string();
                     }
                 }
@@ -768,23 +767,20 @@ pub fn build_method_calls(
     start_of_function("No struct", "build_method_calls");
     let mut out = Vec::new();
     let children = get_node_children(method_definition_node);
-    for child in children.into_iter().skip(1) {
-        if child.kind() != "core_method_body_content" {
+    for method_statement in children {
+        if method_statement.kind() != "statement" {
             continue;
         }
+        let Some(cmd) = method_statement.named_child(0) else {
+            eprintln!("Warning: failed to get node child at index 0 for method statement in core method body: {:?}", method_statement);
+            generic_skipping_statements("build_method_calls", "Node", "Node");
+            continue;
+        };
 
-        // each child is a statement
-        for statement in get_node_children(child) {
-            let Some(cmd) = statement.named_child(0) else {
-                eprintln!("Warning: failed to get node child at index 0 for method statement in core method body: {:?}", statement);
-                generic_skipping_statements("build_method_calls", "Node", "Node");
-                continue;
-            };
-
-            match cmd.kind() {
+        match cmd.kind() {
                 "command_do" => {
                     let Some(do_arg) = cmd.named_child(1) else {
-                        eprintln!("Warning: failed to get node child at index 1 for do command node: {:?}", statement);
+                        eprintln!("Warning: failed to get node child at index 1 for do command node: {:?}", method_statement);
                         generic_skipping_statements("build_method_calls", "Node", "Node");
                         continue;
                     };
@@ -796,13 +792,13 @@ pub fn build_method_calls(
                             //  child(2): argument list node
                             let call_range = do_arg.range();
                             let Some(class_ref) = do_arg.named_child(0) else {
-                                eprintln!("Warning: failed to get node child at index 0 for do argument node: {:?}", statement);
+                                eprintln!("Warning: failed to get node child at index 0 for do argument node: {:?}", method_statement);
                                 generic_skipping_statements("build_method_calls", "Node", "Node");
                                 continue;
                             };
                             let class_ref_name = {
                                 let Some(name_node) = class_ref.named_child(1) else {
-                                    eprintln!("Warning: failed to get node child at index 1 for class ref node: {:?}", statement);
+                                    eprintln!("Warning: failed to get node child at index 1 for class ref node: {:?}", method_statement);
                                     generic_skipping_statements(
                                         "build_method_calls",
                                         "Node",
@@ -826,7 +822,7 @@ pub fn build_method_calls(
 
                             let callee_method = {
                                 let Some(m) = do_arg.named_child(1) else {
-                                    eprintln!("Warning: failed to get node child at index 1 for do argument node: {:?}", statement);
+                                    eprintln!("Warning: failed to get node child at index 1 for do argument node: {:?}", method_statement);
                                     generic_skipping_statements(
                                         "build_method_calls",
                                         "Node",
@@ -958,7 +954,6 @@ pub fn build_method_calls(
                     continue;
                 }
             }
-        }
     }
     successful_exit("COMMON (no struct)", "build_method_calls");
     out
@@ -1015,20 +1010,20 @@ pub(crate) fn handle_method_keywords(
                 generic_skipping_statements("handle_method_keywords", "Node", "Node");
                 continue;
             }
-            let children = get_node_children(keyword.clone());
-            if children.len() == 1 {
+            if keyword.named_child_count() == 0 {
                 is_procedure_block = Some(true);
-            } else {
-                let Some(rhs_keyword_node) = children.get(1) else {
+            }
+             else {
+                let Some(rhs) = keyword.named_child(0) else {
                     eprintln!(
-                        "Warning: failed to get rhs (index 1) of keyword node {:?}",
-                        children
+                        "Warning: failed to get rhs (index 0) of keyword node {:?}",
+                        keyword
                     );
                     generic_skipping_statements("handle_method_keywords", "Node", "Node");
                     continue;
                 };
                 let Some(keyword_rhs) =
-                    get_string_at_byte_range(content, rhs_keyword_node.byte_range())
+                    get_string_at_byte_range(content, rhs.byte_range())
                 else {
                     eprintln!(
                         "Warning: failed to string content from content: {:?} of rhs of keyword",
@@ -1073,8 +1068,8 @@ pub(crate) fn handle_method_keywords(
                 generic_skipping_statements("handle_method_keywords", "Node", "Node");
                 continue;
             }
-            if let Some(value_node) = keyword.named_child(1) {
-                if let Some(text) = content.get(value_node.byte_range()) {
+            if let Some(rhs) = keyword.named_child(0) {
+                if let Some(text) = content.get(rhs.byte_range()) {
                     if text.eq_ignore_ascii_case("code") {
                         codemode = Some(CodeMode::Code);
                     } else if text.eq_ignore_ascii_case("objectgenerator") {
@@ -1087,14 +1082,14 @@ pub(crate) fn handle_method_keywords(
                 } else {
                     eprintln!(
                         "Warning: failed to get string text from keyword value node.. {:?}",
-                        value_node
+                        rhs
                     );
                     generic_skipping_statements("handle_method_keywords", "Node", "Node");
                     continue;
                 }
             } else {
                 eprintln!(
-                    "Warning: failed to get named child at index 1 for codemode keyword {:?}",
+                    "Warning: failed to get named child at index 0 for codemode keyword {:?}",
                     keyword
                 );
                 generic_skipping_statements("handle_method_keywords", "Node", "Node");
@@ -1106,7 +1101,7 @@ pub(crate) fn handle_method_keywords(
                 generic_skipping_statements("handle_method_keywords", "Node", "Node");
                 continue;
             }
-            if let Some(value_node) = keyword.named_child(1) {
+            if let Some(value_node) = keyword.named_child(0) {
                 if let Some(text) = content.get(value_node.byte_range()) {
                     if text.eq_ignore_ascii_case("tsql") {
                         language = Some(Language::TSql);
@@ -1132,7 +1127,7 @@ pub(crate) fn handle_method_keywords(
             is_public = false;
         } else if keyword.kind() == public_var_list {
             let children = get_node_children(keyword.clone());
-            for node in children.iter().skip(1) {
+            for node in children {
                 if let Some(text) = content.get(node.byte_range()) {
                     public_variables.push(text.to_string());
                 } else {

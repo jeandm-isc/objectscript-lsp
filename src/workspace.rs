@@ -1,6 +1,7 @@
 use crate::common::{
     build_method_calls, build_method_calls_from_unresolved, find_class_definition,
     generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
+    get_string_at_byte_range,
     get_node_children, initial_build_scope_tree, print_statements_exit_method_overrides_fn,
     start_of_function, successful_exit,
 };
@@ -1295,16 +1296,28 @@ impl ProjectData {
         let children = get_node_children(class_def_node);
 
         let mut inherited = Vec::new();
-        if children.len() > 3 {
-            for node in children[2..].iter() {
-                if node.kind() == "class_extends" {
-                    let inherited_nodes = get_node_children(*node);
-                    for inh in inherited_nodes[1..].iter() {
-                        let name = content.as_str()[inh.byte_range()].to_string();
-                        if let Some(id) = self.classes.get(&name).copied() {
-                            inherited.push(id);
-                        }
-                    }
+        for node in children.iter() {
+            if node.kind() != "class_extends" {
+                continue;
+            }
+            for inh in get_node_children(*node) {
+                // Newer grammar versions represent inherited entries as `class_name` children and
+                // also include bracket nodes. Keep this resilient across versions by filtering.
+                if inh.kind() != "class_name" && inh.kind() != "identifier" {
+                    continue;
+                }
+                let Some(name) = get_string_at_byte_range(content.as_str(), inh.byte_range())
+                    .map(|s| s.trim().to_string())
+                else {
+                    generic_skipping_statements(
+                        "recompute_extends_for_url",
+                        inh.kind(),
+                        "Inherited class node",
+                    );
+                    continue;
+                };
+                if let Some(id) = self.classes.get(&name).copied() {
+                    inherited.push(id);
                 }
             }
         }

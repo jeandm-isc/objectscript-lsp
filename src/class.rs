@@ -178,23 +178,16 @@ impl Class {
                 continue;
             };
             if keyword.kind() == procedure_block {
-                let Some(keyword_child) = keyword.named_child(0) else {
-                    eprintln!("Failed to get keyword child from keyword");
-                    generic_skipping_statements(
-                        "initial_build_class_keywords",
-                        "keyword child",
-                        "node",
-                    );
-                    continue;
-                };
-                if keyword_child.kind() == "keyword_not" {
+                if keyword.named_child_count() == 1 {
                     self.is_procedure_block = Some(false);
-                } else {
+                }
+                else {
                     self.is_procedure_block = Some(true);
                 }
+
             } else if keyword.kind() == language_keyword {
-                if let Some(keyword_child) = keyword.named_child(1) {
-                    if let Some(text) = content.get(keyword_child.byte_range()) {
+                if let Some(rhs) = keyword.named_child(0) {
+                    if let Some(text) = get_string_at_byte_range(content, rhs.byte_range()) {
                         if text.eq_ignore_ascii_case("tsql") {
                             self.default_language = Some(Language::TSql);
                         } else if text.eq_ignore_ascii_case("objectscript") {
@@ -225,7 +218,7 @@ impl Class {
                     }
                 }
             } else if keyword.kind() == inheritance_keyword {
-                if let Some(keyword_child) = keyword.named_child(1) {
+                if let Some(keyword_child) = keyword.named_child(0) {
                     if let Some(text) = content.get(keyword_child.byte_range()) {
                         if text.eq_ignore_ascii_case("right") {
                             self.inheritance_direction = "right".to_string();
