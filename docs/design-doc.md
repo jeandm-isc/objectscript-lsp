@@ -3,7 +3,7 @@
 ## Status
 
 **Status**: Active Development  
-**Last Updated**: 2026-02-24  
+**Last Updated**: 2026-02-26  
 **Authors**: Repository maintainers
 
 ---
@@ -30,6 +30,7 @@ Developers working with InterSystems ObjectScript lack modern IDE features when 
 | G3 | Support incremental document updates | Necessary for responsive editing experience |
 | G4 | Work with any LSP-compatible editor | Editor independence is a key differentiator |
 | G5 | Handle ObjectScript scoping rules (ProcedureBlock) | Correctness requires language-specific semantics |
+| G6 | Expose class-level dependency analysis through LSP | Enable tooling features beyond navigation (impact, graphing, audits) |
 
 ### Non-Goals
 
@@ -85,6 +86,7 @@ Build a Rust-based Language Server implementing LSP over stdio, using Tree-sitte
 - Compute effective class keywords via DFS inheritance traversal
 - Build override index
 - Build variable definitions with type analysis
+- Rebuild per-class dependency trackers (`class/method/variable/oref/sql`)
 
 **Rationale**: This separation allows the first phase to complete quickly during indexing, while the more expensive inheritance resolution happens once all classes are known.
 
@@ -160,6 +162,27 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
 
 **Evidence**: `src/method.rs`, `src/common.rs`, `src/variable.rs`, `src/workspace.rs`
 
+#### 7. Custom LSP Request for Dependency Data
+
+Dependency data is exposed through a custom request, `objectscript/dependencies`, registered with `tower-lsp` custom method support.
+
+Request behavior:
+- If `class_name` is provided, returns dependency data for that class.
+- If `class_name` is omitted, resolves from `uri` when possible (CLS document), otherwise returns all class dependency trackers in the workspace.
+
+Response shape:
+- `class_dependencies`
+- `method_dependencies`
+- `variable_dependencies`
+- `oref_dependencies`
+- `sql_dependencies`
+
+**Rationale**:
+- Keep dependency extraction in core semantic rebuild logic.
+- Expose a stable API for editor extensions without coupling to internal model layout.
+
+**Evidence**: `src/main.rs`, `src/server.rs`, `src/workspace.rs`, `src/dependency_tracker.rs`
+
 ### Data Flow
 
 #### Workspace Indexing
@@ -180,6 +203,7 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
    b. Run class_keyword_inheritance() (DFS)
    c. Build override_index
    d. For each class/method: build variables
+   e. Rebuild dependency trackers (class/method/variable/oref/sql)
 ```
 
 #### Go-to-Definition (Variable)
@@ -196,6 +220,19 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
    e. Else:
       - Look up in pub_var_defs (public)
 4. Return Location(s)
+```
+
+#### Dependency Request (`objectscript/dependencies`)
+
+```
+1. Receive custom request with uri + optional className
+2. Resolve owning workspace from uri
+3. Resolve class filter:
+   a. use className when provided
+   b. otherwise infer class from document when possible
+4. Read dependency trackers from ProjectData
+5. Map internal tracker model to LSP response schema
+6. Return class dependency payload
 ```
 
 ---
@@ -258,8 +295,10 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
 |-----------|---------|
 | `objectscript-tests/inheritance/` | Class keyword inheritance scenarios |
 | `objectscript-tests/variables/` | Variable scoping and definition tests |
+| `objectscript-tests/dependencies/` | Method/oref/sql dependency extraction scenarios |
+| `objectscript-tests/navigation/implementation/` | Override navigation scenarios |
 
-**Evidence**: `objectscript-tests/inheritance/class-keyword-inheritance.cls`, `objectscript-tests/variables/testing-variable-building.cls`
+**Evidence**: `objectscript-tests/inheritance/class-keyword-inheritance.cls`, `objectscript-tests/variables/testing-variable-building.cls`, `objectscript-tests/dependencies/queries.cls`, `objectscript-tests/navigation/implementation/super.cls`
 
 ### Validation Criteria
 
@@ -267,6 +306,7 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
 |---------|------------|
 | Go-to-definition | Returns correct location for variables at cursor |
 | Go-to-implementation | Returns all overriding methods for a given method |
+| Dependency tracker extraction | Returns expected class/method/variable/oref/sql edges |
 | Incremental parse | Editing doesn't corrupt semantic model |
 | Inheritance | Class keyword inheritance computed correctly |
 
@@ -292,6 +332,7 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
 
 - [x] Go-to-definition for variables
 - [x] Go-to-implementation for methods
+- [x] Custom dependency endpoint (`objectscript/dependencies`)
 - [ ] Find references
 - [ ] Document symbols
 - [ ] Workspace symbols
@@ -333,8 +374,10 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
 |---------|--------|-------|
 | Two-Phase Processing | `src/workspace.rs` | 130-200, 349-500 |
 | Global/Local Models | `src/global_semantic.rs`, `src/local_semantic.rs` | 14-27, all |
+| Dependency Tracker Model | `src/dependency_tracker.rs` | all |
+| Dependency API | `src/main.rs`, `src/server.rs`, `src/workspace.rs` | all |
 | Index-Based References | `src/parse_structures.rs` | 6-29 |
 | ScopeTree | `src/scope_tree.rs` | 50-67 |
 | Override Index | `src/override_index.rs`, `src/global_semantic.rs` | 6-15, 260-350 |
 | Async Indexing | `src/server.rs` | 120-195 |
-| Test Files | `objectscript-tests/` | all |
+| Test Files | `objectscript-tests/`, `src/test.rs` | all |

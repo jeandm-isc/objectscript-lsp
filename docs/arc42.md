@@ -11,6 +11,7 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 - **Go-to-Definition**: Navigate to variable and symbol definitions
 - **Go-to-Implementation**: Find method overrides in subclasses
 - **Inheritance Tracking**: Track which methods are overridden and by which subclasses
+- **Dependency Tracking API**: Expose class dependency edges through `objectscript/dependencies`
 
 **Planned Features:**
 - Formatting: Convert dotted statements to block format
@@ -128,6 +129,7 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 │  - didChange    │  - projects map │  - LocalSemanticModel       │
 │  - gotoDefinition│               │  - OverrideIndex            │
 │  - gotoImplementation│            │  - ScopeTree                │
+│  - objectscript/dependencies│     │  - dependency_trackers      │
 └─────────────────┴─────────────────┴─────────────────────────────┘
 ```
 
@@ -153,6 +155,7 @@ GlobalSemanticModel
 | `Variable` | Variable with type info and public/private visibility | `parse_structures.rs:185-196` |
 | `ScopeTree` | Lexical scope hierarchy for a document | `scope_tree.rs:50-67` |
 | `OverrideIndex` | Method override relationships across inheritance | `override_index.rs:6-15` |
+| `ClassDependencyTracker` | Per-class dependency edges (class/method/variable/oref/sql) | `dependency_tracker.rs` |
 
 ---
 
@@ -169,6 +172,7 @@ GlobalSemanticModel
    - Extract class/method/variable definitions
    - Add to ProjectData
 6. Build inheritance relationships and override index
+7. Rebuild dependency trackers for each active class
 
 ### 6.2 Document Edit Flow
 
@@ -177,6 +181,7 @@ GlobalSemanticModel
 3. LSP performs incremental Tree-sitter reparse
 4. LSP updates document in ProjectData
 5. If no parse errors: rebuild semantics for affected document
+6. Recompute dependency trackers from refreshed semantic state
 
 ### 6.3 Go-to-Definition Flow
 
@@ -186,6 +191,17 @@ GlobalSemanticModel
 4. Check if variable is private (ProcedureBlock) or public
 5. Lookup in ScopeTree (private) or GlobalSemanticModel (public)
 6. Return location(s) to editor
+
+### 6.4 Dependency Request Flow
+
+1. Editor sends custom request `objectscript/dependencies(uri, className?)`
+2. Backend resolves workspace from `uri`
+3. Backend resolves class filter:
+   - `className` when provided
+   - document class when `uri` is a CLS document
+   - all classes when no class can be inferred
+4. Backend reads `ProjectData.dependency_trackers`
+5. Backend maps tracker model to response payload and returns to editor
 
 ---
 
@@ -253,6 +269,15 @@ All major functions use structured logging via helper functions:
 - `generic_exit_statements(module, fn_name)`: Early return logging
 - `generic_skipping_statements(fn_name, value, context)`: Skip item logging
 
+### 8.5 Dependency Tracker Model
+
+Dependency edges are recomputed from current semantic state and syntax trees after each build pass:
+- `class_dependencies`: inherited and imported classes
+- `method_dependencies`: external class method calls
+- `variable_dependencies`: cross-class public variable references
+- `oref_dependencies`: object-reference method usage targets
+- `sql_dependencies`: SQL table/view/gateway/embedded SQL references
+
 ---
 
 ## 9. Architecture Decisions
@@ -317,6 +342,7 @@ Quality
 | QS-1 | Developer types in a 1000-line file | Incremental parse completes < 10ms |
 | QS-2 | Developer requests go-to-definition on variable | Returns correct location(s) within 50ms |
 | QS-3 | Workspace with 100 classes opens | Indexing completes in background < 5s |
+| QS-4 | Developer requests dependency graph for a class | Returns dependency payload consistent with semantic model state |
 
 ---
 
@@ -374,8 +400,11 @@ Quality
 | Section | Source Files | Lines |
 |---------|--------------|-------|
 | 2.1 Constraints | `Cargo.toml`, `src/main.rs` | All |
-| 5.1 Components | `src/server.rs`, `src/lsp.rs` | 15-195, 67-420 |
+| 5.1 Components | `src/server.rs`, `src/lsp.rs`, `src/main.rs` | All |
 | 5.2 Semantic Model | `src/global_semantic.rs` | 14-27 |
+| 5.3 Dependency Data Structure | `src/dependency_tracker.rs` | All |
 | 6.1 Initialization | `src/server.rs:102-195`, `src/lsp.rs:141-161` | - |
+| 6.4 Dependency Request | `src/server.rs`, `src/workspace.rs`, `src/main.rs` | All |
 | 8.2 Scoping | `src/workspace.rs:802-880` | - |
 | 8.3 Inheritance | `src/global_semantic.rs:260-350`, `src/override_index.rs` | - |
+| 8.5 Dependency Tracking | `src/workspace.rs`, `src/dependency_tracker.rs` | All |

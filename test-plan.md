@@ -1,6 +1,6 @@
 # Test Plan
 
-Execution Status: Partially executed (P0 core scenarios implemented and passing)
+Execution Status: Partially executed (core dependency and navigation scenarios implemented and passing)
 
 ## 1. Scope and Objectives
 - Scope mode: `repo`
@@ -26,7 +26,7 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
   - `src/global_semantic.rs` (keyword inheritance + override index build)
   - `src/scope_tree.rs` (private/public variable symbol resolution in scope)
 - External interfaces:
-  - LSP requests: definition, implementation, document open/change lifecycle
+  - LSP requests: definition, implementation, document open/change lifecycle, `objectscript/dependencies` custom request
 - Stateful boundaries:
   - `ProjectData.documents`, `classes`, `class_defs`, `pub_method_defs`, `pub_var_defs`, `pub_oref_defs`, `override_index`, `dependency_trackers`
 
@@ -58,15 +58,15 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
 ## 5. Scenario Matrix
 | ID | Priority | Level | Area | Scenario | Expected Result | Status | Owner Test File |
 |---|---|---|---|---|---|---|---|
-| EC-DEP-001 | P0 | integration | Dependencies | Rebuild captures class dependencies from `Extends` + `Import` | `class_dependencies` contains direct parent/import class refs | new | `src/dependency_tracker_test.rs` |
+| EC-DEP-001 | P0 | integration | Dependencies | Rebuild captures class dependencies from `Extends` + `Import` | `class_dependencies` contains direct parent/import class refs | existing | `src/test.rs` |
 | EC-DEP-002 | P0 | integration | Dependencies | `##class(...).Method()` tracked as method dependency | Method call site captured with callee class+method | existing | `src/test.rs` |
 | EC-DEP-003 | P1 | integration | Dependencies | `..LocalSelf()` captured in class method-call inventory but filtered from external method deps | Present in class `method_calls`, absent from tracker external method deps | existing | `src/test.rs` |
 | EC-DEP-004 | P0 | integration | Dependencies | `$CLASSMETHOD()` dependencies extracted | Call site captured with normalized class/method names | existing | `src/test.rs` |
 | EC-DEP-005 | P0 | integration | Dependencies | `$METHOD()` dependencies extracted | Call site captured with parsed method-like args | existing | `src/test.rs` |
-| EC-DEP-006 | P1 | unit | Dependencies | Unresolved/dynamic callee keeps dependency record with no symbol resolution | `callee_symbol == None`, call still present | new | `src/dependency_tracker_test.rs` |
+| EC-DEP-006 | P1 | integration | Dependencies | Unresolved/dynamic callee keeps dependency record with no symbol resolution | `callee_symbol == None`, call still present | existing | `src/test.rs` |
 | EC-DEP-007 | P0 | integration | Dependencies | External method dependency filter excludes same-class calls | tracker does not include same-class `callee_class` | existing | `src/test.rs` |
-| EC-DEP-008 | P0 | integration | Dependencies | Public `%New()` assignment creates oref definition and class mapping | Oref appears in global oref store + pub_oref defs | new | `src/dependency_tracker_test.rs` |
-| EC-DEP-009 | P0 | integration | Dependencies | Private `%New()` assignment creates private oref definition | Oref appears in local semantic orefs + scope private oref defs | new | `src/dependency_tracker_test.rs` |
+| EC-DEP-008 | P0 | integration | Dependencies | Public `%New()` assignment creates oref definition and class mapping | Oref appears in global oref store + pub_oref defs | existing | `src/test.rs` |
+| EC-DEP-009 | P0 | integration | Dependencies | Private `%New()` assignment creates private oref definition | Oref appears in local semantic orefs + scope private oref defs | existing | `src/test.rs` |
 | EC-DEP-010 | P0 | integration | Dependencies | Oref method call usage generates oref dependency edge | `oref_dependencies` contains used target class | existing | `src/test.rs` |
 | EC-DEP-011 | P1 | integration | Dependencies | Oref definition without method usage does not generate oref dependency edge | Unused oref class absent in `oref_dependencies` | existing | `src/test.rs` |
 | EC-DEP-012 | P0 | integration | Dependencies | SQL extraction from query body + embedded SQL | `sql_table_ref` and embedded SQL entries captured | new | `src/dependency_tracker_test.rs` |
@@ -74,18 +74,18 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
 | EC-DEP-014 | P1 | unit | Dependencies | SQL dependency normalization/dedup stable | No duplicate sql deps after rebuild | new | `src/dependency_tracker_test.rs` |
 | EC-DEP-015 | P1 | integration | Dependencies | Cross-class public var refs populate `variable_dependencies` | Only var names resolved outside current class are included | new | `src/dependency_tracker_test.rs` |
 | EC-DEP-016 | P0 | integration | Dependencies | After edit, rebuild removes stale dependency edges | Old deps disappear, new deps appear | new | `src/lsp_incremental_test.rs` |
-| EC-GDEF-001 | P0 | e2e | Go-to Definition | ProcedureBlock private variable resolves to local definition | Single local location returned | new | `src/lsp_navigation_test.rs` |
-| EC-GDEF-002 | P0 | e2e | Go-to Definition | Non-ProcedureBlock variable resolves as public | Public symbol location(s) returned | new | `src/lsp_navigation_test.rs` |
+| EC-GDEF-001 | P0 | integration | Go-to Definition | ProcedureBlock private variable resolves to local definition | Single local location returned | existing | `src/test.rs` |
+| EC-GDEF-002 | P0 | integration | Go-to Definition | Non-ProcedureBlock variable resolves as public | Public symbol location(s) returned | existing | `src/test.rs` |
 | EC-GDEF-003 | P0 | e2e | Go-to Definition | `PublicList(...)` variable in ProcedureBlock treated as public | Public symbol location(s) returned | new | `src/lsp_navigation_test.rs` |
 | EC-GDEF-004 | P1 | integration | Go-to Definition | Argument variables with type/default still resolve definition correctly | Arg variable range returned from scope/symbol index | new | `src/test.rs` |
-| EC-GDEF-005 | P1 | e2e | Go-to Definition | Same variable name across classes prefers in-scope public symbol when available | Current-scope symbol chosen over workspace-wide fanout | new | `src/lsp_navigation_test.rs` |
+| EC-GDEF-005 | P1 | integration | Go-to Definition | Same variable name across classes prefers in-scope public symbol when available | Current-scope symbol chosen over workspace-wide fanout | existing | `src/test.rs` |
 | EC-GDEF-006 | P1 | e2e | Go-to Definition | Undefined symbol returns no result | `None` result, no panic | new | `src/lsp_navigation_test.rs` |
 | EC-GDEF-007 | P2 | e2e | Go-to Definition | Request on unsupported node kind | `None` result and no crash | new | `src/lsp_navigation_test.rs` |
 | EC-GDEF-008 | P0 | integration | Go-to Definition | Class rename/edit does not leave stale variable symbol mappings | lookups use updated class/docs maps only | new | `src/lsp_incremental_test.rs` |
 | EC-GDEF-009 | P0 | integration | Go-to Definition | Regression: private var in `newVarChange` is indexed and retrievable | private variable count and location assertions pass | existing | `src/test.rs` |
 | EC-GIMP-001 | P0 | e2e | Go-to Implementation | One subclass override of public superclass method | Scalar implementation location returned | new | `src/lsp_navigation_test.rs` |
-| EC-GIMP-002 | P0 | e2e | Go-to Implementation | Multiple subclasses override same method | Array of implementation locations returned | new | `src/lsp_navigation_test.rs` |
-| EC-GIMP-003 | P0 | e2e | Go-to Implementation | Private subclass method overriding public parent method is returned | Private method symbol location included | new | `src/lsp_navigation_test.rs` |
+| EC-GIMP-002 | P0 | integration | Go-to Implementation | Multiple subclasses override same method | Array of implementation locations returned | existing | `src/test.rs` |
+| EC-GIMP-003 | P0 | integration | Go-to Implementation | Private subclass method overriding public parent method is returned | Private method symbol location included | existing | `src/test.rs` |
 | EC-GIMP-004 | P1 | e2e | Go-to Implementation | No overrides exist | `None` result | new | `src/lsp_navigation_test.rs` |
 | EC-GIMP-005 | P1 | e2e | Go-to Implementation | Cursor on non-method symbol | `None` result without panic | new | `src/lsp_navigation_test.rs` |
 | EC-GIMP-006 | P1 | integration | Go-to Implementation | `Inheritance=right` affects effective method ownership/override linkage | override index reflects right-biased parent precedence | new | `src/override_index_test.rs` |
@@ -100,7 +100,7 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
 | EC-LSP-007 | P1 | e2e | LSP Lifecycle | Parse error on change | no update commit; prior semantic state remains valid | new | `src/lsp_incremental_test.rs` |
 | EC-LSP-008 | P0 | integration | LSP Lifecycle | Class rename edit updates all class-index maps | `classes`, `class_defs`, `pub_method_defs`, `pub_var_defs`, `pub_oref_defs` clean | new | `src/lsp_incremental_test.rs` |
 | EC-CAP-001 | P1 | integration | Capability Contract | Advertised capabilities match implemented handlers | no advertised feature silently unimplemented | new | `src/lsp_capabilities_test.rs` |
-| EC-CAP-002 | P1 | e2e | Capability Contract | Dependency tracker exposed via LSP (when endpoint added) | stable schema + correct dependency payload | deferred | `src/lsp_dependency_api_test.rs` |
+| EC-CAP-002 | P1 | e2e | Capability Contract | Dependency tracker exposed via LSP custom request | stable schema + correct dependency payload | deferred | `src/lsp_dependency_api_test.rs` |
 | EC-RES-001 | P2 | integration | Stability | Repeated rebuilds are idempotent | dependency tracker + indexes unchanged across repeated builds | new | `src/rebuild_idempotency_test.rs` |
 | EC-RES-002 | P2 | integration | Stability | Large fixture workspace indexing | completes without panic and with bounded runtime | deferred | `src/perf_smoke_test.rs` |
 
@@ -111,28 +111,31 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
 - `src/test.rs::test_method_call_dependency_coverage` -> covers EC-DEP-002/003/004/005/007.
 - `src/test.rs::test_sql_gateway_dependencies` -> covers EC-DEP-013.
 - `src/test.rs::test_oref_dependencies_track_oref_method_usage` -> covers EC-DEP-010/011.
+- `src/test.rs::test_dependency_tracker_extends_edges_and_oref_storage` -> covers EC-DEP-001/008/009.
+- `src/test.rs::test_goto_definition_private_variable_procedure_block` -> covers EC-GDEF-001.
+- `src/test.rs::test_goto_definition_public_variable_scope_and_workspace_resolution` -> covers EC-GDEF-002/005.
+- `src/test.rs::test_goto_implementation_returns_all_subclass_overrides` -> covers EC-GIMP-002.
+- `src/test.rs::test_goto_implementation_includes_private_override` -> covers EC-GIMP-003.
 - Blind spots today:
   - No direct LSP request tests for `goto_definition` or `goto_implementation`.
   - No lifecycle regression tests for `did_change` incremental/full edit behavior.
   - No idempotency/stale-state tests across repeated rebuilds.
-  - No contract tests for advertised-but-not-implemented LSP capabilities.
+  - No dedicated API contract test yet for `objectscript/dependencies` response schema.
 
 ## 7. Implementation Plan
-1. Add navigation-focused fixture set under `objectscript-tests/navigation/` for private/public vars and override cases.
-2. Add `src/lsp_navigation_test.rs` to exercise `goto_definition` + `goto_implementation` end-to-end.
-3. Add `src/lsp_incremental_test.rs` to exercise `did_open`/`did_change` full+range edits and rename/stale-state cleanup.
-4. Add `src/dependency_tracker_test.rs` to expand dependency extraction assertions (imports/extends/sql normalization/oref creation paths).
-5. Add `src/override_index_test.rs` for right-inheritance precedence and cycle safety.
-6. Add `src/lsp_capabilities_test.rs` to enforce capability/handler alignment.
-7. Keep existing `src/test.rs` tests, but tag/assert against scenario IDs to preserve traceability.
-8. After endpoint exists for dependency tracker in `lsp.rs`, add EC-CAP-002 API test.
+1. Add `src/lsp_dependency_api_test.rs` to exercise `objectscript/dependencies` payload/filters end-to-end (EC-CAP-002).
+2. Add service-level navigation tests that invoke actual LSP request handlers (not just workspace helpers).
+3. Add `did_change` lifecycle regression tests for full and ranged edits.
+4. Add dependency-focused normalization/idempotency tests (`sql` dedup, stale-edge removal after edits).
+5. Add capability contract tests to ensure advertised capabilities and handlers remain aligned.
 
 ## 8. Execution Plan
 - Local commands (when approved):
   - `cargo test`
-  - `cargo test lsp_navigation_test`
-  - `cargo test lsp_incremental_test`
-  - `cargo test dependency_tracker_test`
+  - `cargo test test_goto_definition_private_variable_procedure_block -- --nocapture`
+  - `cargo test test_goto_implementation_includes_private_override -- --nocapture`
+  - `cargo test test_dependency_tracker_extends_edges_and_oref_storage -- --nocapture`
+  - `cargo test lsp_dependency_api_test` (once added)
 - Pass criteria:
   - All `P0` scenarios pass.
   - No regressions in existing tests.
@@ -153,14 +156,16 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
   - Dependency tracker silently missing class/method/sql/oref edges from supported syntax.
 
 ## 10. Deferred Scenarios
-- EC-CAP-002 deferred until dependency tracker is exposed in `lsp.rs` request/notification path.
+- EC-CAP-002 deferred until a dedicated `objectscript/dependencies` API test is added and stabilized.
 - EC-RES-002 deferred until a stable large fixture corpus and runtime threshold are defined.
 
 ## 11. Execution Results
 - Implemented scenarios:
-  - EC-DEP-001, EC-DEP-006, EC-DEP-008, EC-DEP-009
-  - EC-GDEF-001, EC-GDEF-002, EC-GDEF-005
+  - EC-DEP-001/002/003/004/005/006/007/008/009/010/011/013
+  - EC-GDEF-001/002/005/009
   - EC-GIMP-002, EC-GIMP-003
+- Implemented endpoint:
+  - `objectscript/dependencies` custom request added in `src/main.rs` and handled in `src/server.rs`.
 - Added fixtures:
   - `objectscript-tests/navigation/implementation/super.cls`
   - `objectscript-tests/navigation/implementation/sub_public.cls`
@@ -176,7 +181,7 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
   - `11 passed; 0 failed`
 
 ## Assumptions
-- Dependency tracking is validated at semantic/workspace level now, and LSP exposure will be added later.
+- Dependency tracking is validated at semantic/workspace level now, and LSP exposure exists via `objectscript/dependencies`; dedicated API contract tests are pending.
 - `goto_definition` scope in this phase is variable identifiers only.
 - `goto_implementation` is currently expected to trigger from method-definition identifiers, not arbitrary call sites.
 - Fixture classes in `objectscript-tests/` are authoritative for intended parsing behavior under grammar `1.3.6`.
@@ -189,7 +194,10 @@ Execution Status: Partially executed (P0 core scenarios implemented and passing)
 - Do you want LSP capability advertisement reduced to implemented handlers now, or should we implement the missing handlers to match current advertisement?
 
 ## Evidence
-- `src/lsp.rs:41` (server capabilities include definition/implementation/references/symbol/code actions)
+- `src/main.rs:27` (custom method registration for `objectscript/dependencies`)
+- `src/server.rs:27` (`objectscript_dependencies` request handler)
+- `src/workspace.rs:2396` (`get_dependency_trackers` query helper)
+- `src/lsp.rs:41` (server capabilities include definition/implementation/references/symbol/code actions and experimental dependency provider flag)
 - `src/lsp.rs:170` (`goto_definition` entry)
 - `src/lsp.rs:230` (`goto_definition` handles `objectscript_identifier` path)
 - `src/lsp.rs:291` (`goto_implementation` entry)
