@@ -136,15 +136,15 @@ impl Method {
     /// - argument variables from the `arguments` node
     /// - variables assigned via `set` statements in the core body
     ///
-    /// Returns a list of `(variable, definition_range, var_dependencies, property_dependencies)`.
+    /// Returns a list of `(variable, definition_range, var_dependencies)`.
     /// Visibility (public vs private) is inferred from ProcedureBlock and `public_variables_declared`.
     pub fn build_method_variables_and_ref(
         &self,
         node: Node,
         content: &str,
-    ) -> Vec<(Variable, Range, Vec<String>, Vec<String>)> {
+    ) -> Vec<(Variable, Range, Vec<String>, Vec<(String, String)>)> {
         start_of_function("Method", "build_method_variables_and_ref");
-        let mut variables: Vec<(Variable, Range, Vec<String>, Vec<String>)> = Vec::new();
+        let mut variables: Vec<(Variable, Range, Vec<String>, Vec<(String, String)>)> = Vec::new();
         let children = get_node_children(node.clone());
         for node in children.iter().skip(1) {
             if node.kind() == "arguments" {

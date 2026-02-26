@@ -1,5 +1,18 @@
 use crate::common::{generic_exit_statements, start_of_function, successful_exit};
-use crate::parse_structures::{Variable, PrivateVarId, Method, PrivateMethodId, ClassProperty};
+use crate::parse_structures::{Variable, PrivateVarId, Method, PrivateMethodId, ClassProperty, Oref, PrivateOrefId};
+
+/// Per-document private semantic state (methods, properties, variables).
+///
+/// This is used for private members that should not be shared across classes globally.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalSemanticModel {
+    pub methods: Vec<Method>,
+    pub properties: Vec<ClassProperty>,
+    pub variables: Vec<Variable>,
+    pub orefs: Vec<Oref>,
+    pub active: bool,
+}
+
 impl LocalSemanticModel {
     /// Creates a new, empty `LocalSemanticModel` with `active` set to `true`.
     pub fn new() -> Self {
@@ -7,6 +20,7 @@ impl LocalSemanticModel {
             methods: Vec::new(),
             properties: Vec::new(),
             variables: Vec::new(),
+            orefs: Vec::new(),
             active: true,
         }
     }
@@ -16,6 +30,7 @@ impl LocalSemanticModel {
         self.methods.clear();
         self.properties.clear();
         self.variables.clear();
+        self.orefs.clear();
         self.active = false;
     }
 
@@ -31,6 +46,21 @@ impl LocalSemanticModel {
         );
         self.variables.push(variable);
         successful_exit("LocalSemanticModel", "new_variable");
+        id
+    }
+
+    /// Adds a new private/local oref to this model and returns its `PrivateOrefId`.
+    ///
+    /// The returned id is the index of the oref in the internal `orefs` vector.
+    pub(crate) fn new_oref(&mut self, oref: Oref) -> PrivateOrefId {
+        start_of_function("LocalSemanticModel", "new_oref");
+        let id = PrivateOrefId(self.orefs.len());
+        eprintln!(
+            "Info: Adding oref {:?} to local semantic model",
+            oref.name.as_str()
+        );
+        self.orefs.push(oref);
+        successful_exit("LocalSemanticModel", "new_oref");
         id
     }
 
@@ -82,13 +112,3 @@ impl LocalSemanticModel {
     }
 }
 
-/// Per-document private semantic state (methods, properties, variables).
-///
-/// This is used for private members that should not be shared across classes globally.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LocalSemanticModel {
-    pub methods: Vec<Method>,
-    pub properties: Vec<ClassProperty>,
-    pub variables: Vec<Variable>,
-    pub active: bool,
-}

@@ -24,16 +24,10 @@ pub struct MethodGlobalSymbolId(pub usize);
 /// A variable definition symbol for a public variable (definition site + dependency metadata).
 #[derive(Clone, Debug)]
 pub struct VariableGlobalSymbol {
-    /// Variable name.
-    pub name: String,
     /// Document URl containing the variable definition.
     pub url: Url,
     /// Source range of the variable definition.
     pub location: Range,
-    /// Names of other variables referenced by this definition.
-    pub var_dependencies: Vec<String>,
-    /// Names of properties referenced by this definition.
-    pub property_dependencies: Vec<String>,
 }
 
 /// A method definition symbol for a public method.
@@ -63,16 +57,12 @@ pub struct ClassGlobalSymbol {
 /// A private variable symbol (definition + references + dependency metadata).
 #[derive(Clone, Debug)]
 pub struct VariableSymbol {
-    /// Variable name.
-    pub name: String,
     /// Source range of the variable definition.
     pub location: Range,
     /// Source ranges of references/uses associated with this symbol.
     pub references: Vec<Range>,
     /// Names of other variables referenced by this definition.
     pub var_dependencies: Vec<String>,
-    /// Names of properties referenced by this definition.
-    pub property_dependencies: Vec<String>,
 }
 
 /// A Private Method Symbol

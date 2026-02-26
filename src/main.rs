@@ -1,5 +1,4 @@
 use crate::server::BackendWrapper;
-use std::sync::Arc;
 use tower_lsp::{LspService, Server};
 mod backend_testing;
 mod class;
@@ -18,11 +17,17 @@ mod server;
 mod test;
 mod variable;
 mod workspace;
+mod dependency_tracker;
 
 #[tokio::main]
 async fn main() {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
-    let (service, socket) = LspService::new(|client| Arc::new(BackendWrapper::new(client)));
+    let (service, socket) = LspService::build(|client| BackendWrapper::new(client))
+        .custom_method(
+            "objectscript/dependencies",
+            BackendWrapper::objectscript_dependencies,
+        )
+        .finish();
     Server::new(stdin, stdout, socket).serve(service).await;
 }

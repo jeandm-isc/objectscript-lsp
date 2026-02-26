@@ -2,12 +2,15 @@ use crate::common::{
     generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
     start_of_function, successful_exit,
 };
+use crate::dependency_tracker::ClassDependencyTracker;
 use crate::parse_structures::FileType;
 use crate::workspace::ProjectState;
 use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tower_lsp::jsonrpc::{Error, ErrorCode, Result};
 use tower_lsp::lsp_types::{MessageType, Url};
 use tower_lsp::Client;
 use tree_sitter::Parser;
@@ -19,6 +22,109 @@ impl BackendWrapper {
     /// Create a reference-counted backend wrapper around a new `Backend`.
     pub fn new(client: Client) -> Self {
         Self(Arc::new(Backend::new(client)))
+    }
+
+    /// Custom request handler for `objectscript/dependencies`.
+    ///
+    /// If `class_name` is omitted, this defaults to the class owning `uri` when available.
+    /// If no class can be inferred (for example, non-CLS file), all class dependency trackers
+    /// in the workspace are returned.
+    pub async fn objectscript_dependencies(
+        &self,
+        params: ObjectScriptDependenciesParams,
+    ) -> Result<ObjectScriptDependenciesResponse> {
+        let Some(project) = self.0.get_project_from_document_url(&params.uri) else {
+            return Err(Error::new(ErrorCode::InvalidParams));
+        };
+
+        let class_filter = if let Some(class_name) = params.class_name {
+            Some(class_name)
+        } else {
+            let data = project.data.read();
+            data.documents.get(&params.uri).and_then(|document| {
+                if document.file_type == FileType::Cls {
+                    Some(document.class_name.clone())
+                } else {
+                    None
+                }
+            })
+        };
+
+        let dependency_classes = {
+            let data = project.data.read();
+            data.get_dependency_trackers(class_filter.as_deref())
+                .into_iter()
+                .map(|(class_name, tracker)| {
+                    objectscript_dependency_class_from_tracker(class_name, tracker)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        Ok(ObjectScriptDependenciesResponse {
+            classes: dependency_classes,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectScriptDependenciesParams {
+    pub uri: Url,
+    pub class_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectScriptDependenciesResponse {
+    pub classes: Vec<ObjectScriptDependencyClass>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectScriptDependencyClass {
+    pub class_name: String,
+    pub class_dependencies: Vec<String>,
+    pub method_dependencies: Vec<ObjectScriptMethodDependency>,
+    pub variable_dependencies: Vec<String>,
+    pub oref_dependencies: Vec<String>,
+    pub sql_dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectScriptMethodDependency {
+    pub caller_method: String,
+    pub callee_class: String,
+    pub callee_method: String,
+}
+
+fn objectscript_dependency_class_from_tracker(
+    class_name: String,
+    tracker: ClassDependencyTracker,
+) -> ObjectScriptDependencyClass {
+    ObjectScriptDependencyClass {
+        class_name,
+        class_dependencies: tracker
+            .class_dependencies
+            .into_iter()
+            .map(|dep| dep.class_name)
+            .collect(),
+        method_dependencies: tracker
+            .method_dependencies
+            .into_iter()
+            .map(|dep| ObjectScriptMethodDependency {
+                caller_method: dep.caller_method,
+                callee_class: dep.callee_class,
+                callee_method: dep.callee_method,
+            })
+            .collect(),
+        variable_dependencies: tracker.variable_dependencies,
+        oref_dependencies: tracker
+            .oref_dependencies
+            .into_iter()
+            .map(|dep| dep.class_name)
+            .collect(),
+        sql_dependencies: tracker.sql_dependencies,
     }
 }
 pub(crate) struct Backend {

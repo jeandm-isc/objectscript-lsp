@@ -1,8 +1,8 @@
 use crate::common::{
     build_method_calls, build_method_calls_from_unresolved, find_class_definition,
     generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
-    get_string_at_byte_range,
-    get_node_children, initial_build_scope_tree, print_statements_exit_method_overrides_fn,
+    get_node_children,
+    get_string_at_byte_range, initial_build_scope_tree, print_statements_exit_method_overrides_fn,
     start_of_function, successful_exit,
 };
 use crate::config::Config;
@@ -10,20 +10,21 @@ use crate::document::Document;
 use crate::global_semantic::GlobalSemanticModel;
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
-    Class, ClassId, FileType, Language, LocalSemanticModelId, MethodCallSite,
+    Class, ClassId, FileType, Language, LocalSemanticModelId, Oref, VarType, Variable,
     PrivateMethodId, PublicMethodId, PublicMethodRef,
 };
 use crate::scope_structures::{
     ClassGlobalSymbolId, MethodGlobalSymbol, MethodGlobalSymbolId, VariableGlobalSymbolId,
 };
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use tower_lsp::lsp_types::Url;
 use tree_sitter::{Node, Parser, Point, Range, Tree};
 use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT, LANGUAGE_OBJECTSCRIPT_CORE};
+use crate::dependency_tracker::{ClassDependencyRef, ClassDependencyTracker, MethodCallSite};
 use crate::local_semantic::LocalSemanticModel;
 
 pub struct WorkspaceParsers {
@@ -78,6 +79,8 @@ pub struct ProjectData {
     pub(crate) global_semantic_model: GlobalSemanticModel,
     /// Maps class name -> ClassId(index) for each class in this workspace.
     pub(crate) classes: HashMap<String, ClassId>,
+    /// Maps Oref Name -> another hashmap which maps Class name -> a list of VariableGlobalSymbolId for that oref (as oref definitions are all variable definitions as well).
+    pub(crate) pub_oref_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
     /// Maps class name -> ClassGlobalSymbolId(Index) for each class in this workspace.
     pub(crate) class_defs: HashMap<String, ClassGlobalSymbolId>,
     /// Maps Class Name -> another hashmap which maps Method Name -> MethodGlobalSymbolId for all public methods
@@ -86,6 +89,8 @@ pub struct ProjectData {
     pub(crate) pub_var_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
     /// Holds the OverrideIndex for the workspace.
     pub(crate) override_index: OverrideIndex,
+    /// Stores resolved dependency summaries keyed by class id.
+    pub(crate) dependency_trackers: HashMap<ClassId, ClassDependencyTracker>,
 }
 
 /// Concurrency wrapper for a workspace’s state and parsers.
@@ -348,6 +353,11 @@ impl ProjectData {
 
         {
             for (_, class_map) in &mut self.pub_var_defs {
+                if class_map.contains_key(&old_class_name) {
+                    class_map.remove(&old_class_name);
+                }
+            }
+            for (_, class_map) in &mut self.pub_oref_defs {
                 if class_map.contains_key(&old_class_name) {
                     class_map.remove(&old_class_name);
                 }
@@ -801,7 +811,6 @@ impl ProjectData {
                     continue;
                 };
 
-                // method Calls
                 let calls = build_method_calls(&class_name, method_definition_node, content);
 
                 let new_sites: Vec<MethodCallSite> = build_method_calls_from_unresolved(
@@ -831,10 +840,35 @@ impl ProjectData {
                     };
                     method.build_method_variables_and_ref(method_definition_node, content)
                 };
-                for (variable, variable_range, refs_to_other_vars, refs_to_properties) in
+                for (variable, variable_range, refs_to_other_vars, refs_to_other_methods) in
                     var_results
                 {
                     let var_name = variable.name.clone();
+                    let var_is_public = variable.is_public;
+                    let var_is_oref = variable.is_oref;
+                    let oref = if var_is_oref {
+                        let oref_class_name = refs_to_other_methods
+                            .iter()
+                            .find(|(_, method_name)| method_name.eq_ignore_ascii_case("%new"))
+                            .map(|(class_name, _)| class_name.clone());
+                        match oref_class_name {
+                            Some(class_name) => Some(Oref {
+                                name: var_name.clone(),
+                                class_id: self.classes.get(&class_name).copied(),
+                                class_name,
+                            }),
+                            None => {
+                                eprintln!(
+                                    "Warning: variable {:?} is marked as oref, but no %New class call was captured",
+                                    var_name
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
                     if refs_to_other_vars.contains(&var_name) {
                         generic_skipping_statements(
                             "build_inheritance_and_variables",
@@ -843,8 +877,8 @@ impl ProjectData {
                         );
                         continue;
                     }
-
-                    if variable.is_public {
+ 
+                    if var_is_public {
                         let var_id = self.global_semantic_model.new_variable(variable, &class_id);
 
                         {
@@ -868,7 +902,6 @@ impl ProjectData {
                             variable_range,
                             url.clone(),
                             refs_to_other_vars.clone(),
-                            refs_to_properties.clone(),
                             class_symbol_id,
                         ) else {
                             generic_skipping_statements(
@@ -895,8 +928,20 @@ impl ProjectData {
                             );
                         }
 
+                        if var_is_oref {
+                            self.pub_oref_defs
+                                .entry(var_name.clone())
+                                .or_insert_with(HashMap::new)
+                                .entry(class_name.clone())
+                                .or_insert_with(Vec::new)
+                                .push(symbol_id);
+                            if let Some(oref) = oref.clone() {
+                                self.global_semantic_model.new_oref(oref, &class_id);
+                            }
+                        }
+
                         self.pub_var_defs
-                            .entry(var_name)
+                            .entry(var_name.clone())
                             .or_insert_with(HashMap::new)
                             .entry(class_name.clone())
                             .or_insert_with(Vec::new)
@@ -942,12 +987,37 @@ impl ProjectData {
                                 );
                                 continue;
                             };
-                            document.scope_tree.new_variable_symbol(
-                                var_name,
+                            let private_symbol_id = document.scope_tree.new_variable_symbol(
+                                var_name.clone(),
                                 variable_range,
                                 refs_to_other_vars,
-                                refs_to_properties,
                             );
+                            if var_is_oref {
+                                if let Some(sym_id) = private_symbol_id {
+                                    let _ = document.scope_tree.new_private_oref_symbol(
+                                        var_name.clone(),
+                                        variable_range,
+                                        sym_id,
+                                    );
+                                }
+                            }
+                        }
+
+                        if var_is_oref {
+                            if let Some(oref) = oref {
+                                let Some(lsm) = self
+                                    .global_semantic_model
+                                    .get_local_semantic_mut(local_semantic_id)
+                                else {
+                                    generic_skipping_statements(
+                                        "build_inheritance_and_variables",
+                                        var_name.as_str(),
+                                        "Variable",
+                                    );
+                                    continue;
+                                };
+                                lsm.new_oref(oref);
+                            }
                         }
                     }
                 }
@@ -1069,10 +1139,34 @@ impl ProjectData {
                     method.build_method_variables_and_ref(method_definition_node, content)
                 };
 
-                for (variable, variable_range, refs_to_other_vars, refs_to_properties) in
+                for (variable, variable_range, refs_to_other_vars, refs_to_other_methods) in
                     var_results
                 {
                     let var_name = variable.name.clone();
+                    let var_is_public = variable.is_public;
+                    let var_is_oref = variable.is_oref;
+                    let oref = if var_is_oref {
+                        let oref_class_name = refs_to_other_methods
+                            .iter()
+                            .find(|(_, method_name)| method_name.eq_ignore_ascii_case("%new"))
+                            .map(|(class_name, _)| class_name.clone());
+                        match oref_class_name {
+                            Some(class_name) => Some(Oref {
+                                name: var_name.clone(),
+                                class_id: self.classes.get(&class_name).copied(),
+                                class_name,
+                            }),
+                            None => {
+                                eprintln!(
+                                    "Warning: variable {:?} is marked as oref, but no %New class call was captured",
+                                    var_name
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     if refs_to_other_vars.contains(&var_name) {
                         eprintln!(
                             "Skipping var named {:?}, definition contains ref to itself",
@@ -1081,7 +1175,7 @@ impl ProjectData {
                         continue;
                     }
 
-                    if variable.is_public {
+                    if var_is_public {
                         let var_id = self.global_semantic_model.new_variable(variable, &class_id);
 
                         {
@@ -1114,7 +1208,6 @@ impl ProjectData {
                             variable_range,
                             url.clone(),
                             refs_to_other_vars.clone(),
-                            refs_to_properties.clone(),
                             class_symbol_id,
                         ) else {
                             generic_skipping_statements(
@@ -1142,11 +1235,23 @@ impl ProjectData {
                         }
 
                         self.pub_var_defs
-                            .entry(var_name)
+                            .entry(var_name.clone())
                             .or_insert_with(HashMap::new)
                             .entry(class_name.clone())
                             .or_insert_with(Vec::new)
                             .push(symbol_id);
+
+                        if var_is_oref {
+                            self.pub_oref_defs
+                                .entry(var_name.clone())
+                                .or_insert_with(HashMap::new)
+                                .entry(class_name.clone())
+                                .or_insert_with(Vec::new)
+                                .push(symbol_id);
+                            if let Some(oref) = oref.clone() {
+                                self.global_semantic_model.new_oref(oref, &class_id);
+                            }
+                        }
                     } else {
                         let var_id = {
                             let Some(lsm) = self
@@ -1196,18 +1301,537 @@ impl ProjectData {
                                 );
                                 continue;
                             };
-                            document.scope_tree.new_variable_symbol(
-                                var_name,
+                            let private_symbol_id = document.scope_tree.new_variable_symbol(
+                                var_name.clone(),
                                 variable_range,
                                 refs_to_other_vars,
-                                refs_to_properties,
                             );
+                            if var_is_oref {
+                                if let Some(sym_id) = private_symbol_id {
+                                    let _ = document.scope_tree.new_private_oref_symbol(
+                                        var_name.clone(),
+                                        variable_range,
+                                        sym_id,
+                                    );
+                                }
+                            }
+                        }
+
+                        if var_is_oref {
+                            if let Some(oref) = oref {
+                                let Some(lsm) = self
+                                    .global_semantic_model
+                                    .get_local_semantic_mut(local_semantic_id)
+                                else {
+                                    generic_skipping_statements(
+                                        "build_inheritance_and_variables",
+                                        var_name.as_str(),
+                                        "Variable",
+                                    );
+                                    continue;
+                                };
+                                lsm.new_oref(oref);
+                            }
                         }
                     }
                 }
             }
         }
+        self.rebuild_dependency_trackers();
         successful_exit("ProjectData", "build_inheritance_and_variables");
+    }
+
+    /// Rebuild per-class dependency trackers from already-indexed semantic state.
+    ///
+    /// This should be called after method calls, variable symbols, imports/extends and orefs are
+    /// rebuilt. Dependencies are keyed by `ClassId`.
+    fn rebuild_dependency_trackers(&mut self) {
+        start_of_function("ProjectData", "rebuild_dependency_trackers");
+
+        fn collect_variable_dependencies(
+            variables: &[Variable],
+            current_class_name: &str,
+            pub_var_defs: &HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
+            out: &mut HashSet<String>,
+        ) {
+            for variable in variables {
+                for var_type in &variable.var_type {
+                    let VarType::VarRef(var_name) = var_type else {
+                        continue;
+                    };
+                    // Treat as cross-class when the name resolves to at least one class other than
+                    // the current class in the public variable index.
+                    if let Some(defs_by_class) = pub_var_defs.get(var_name) {
+                        if defs_by_class.keys().any(|class_name| class_name != current_class_name) {
+                            out.insert(var_name.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        fn normalize_ws(value: &str) -> String {
+            value.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        fn push_sql_dep(out: &mut HashSet<String>, key: &str, value: String) {
+            let normalized = normalize_ws(value.trim());
+            if !normalized.is_empty() {
+                out.insert(format!("{key}:{normalized}"));
+            }
+        }
+
+        fn unquote_objectscript_string(value: &str) -> Option<String> {
+            let trimmed = value.trim();
+            if trimmed.len() < 2 || !trimmed.starts_with('"') || !trimmed.ends_with('"') {
+                return None;
+            }
+            let inner = &trimmed[1..trimmed.len() - 1];
+            Some(inner.replace("\"\"", "\""))
+        }
+
+        fn looks_like_sql_statement(value: &str) -> bool {
+            let upper = value.to_ascii_uppercase();
+            upper.starts_with("SELECT ")
+                || upper.contains(" SELECT ")
+                || upper.starts_with("INSERT ")
+                || upper.contains(" INSERT ")
+                || upper.starts_with("UPDATE ")
+                || upper.contains(" UPDATE ")
+                || upper.starts_with("DELETE ")
+                || upper.contains(" DELETE ")
+                || upper.starts_with("MERGE ")
+                || upper.contains(" MERGE ")
+                || upper.contains("CREATE FOREIGN TABLE")
+                || upper.contains("CREATE FOREIGN SERVER")
+        }
+
+        fn sanitize_sql_identifier(value: &str) -> Option<String> {
+            let trimmed = value
+                .trim_matches(|c: char| matches!(c, ',' | ';'))
+                .trim_start_matches('(')
+                .trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | '('))
+                .trim_matches('"')
+                .trim_matches('`')
+                .trim_matches('\'');
+
+            if trimmed.is_empty() {
+                return None;
+            }
+
+            let upper = trimmed.to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "SELECT"
+                    | "FROM"
+                    | "JOIN"
+                    | "UPDATE"
+                    | "INTO"
+                    | "WHERE"
+                    | "ON"
+                    | "SET"
+                    | "AS"
+                    | "GROUP"
+                    | "ORDER"
+                    | "BY"
+                    | "LEFT"
+                    | "RIGHT"
+                    | "INNER"
+                    | "OUTER"
+                    | "FULL"
+                    | "CROSS"
+                    | "UNION"
+                    | "ALL"
+                    | "VALUES"
+                    | "AND"
+                    | "OR"
+                    | "NOT"
+                    | "NULL"
+            ) {
+                return None;
+            }
+
+            Some(trimmed.to_string())
+        }
+
+        fn collect_sql_dependencies_from_text(sql_text: &str, out: &mut HashSet<String>) {
+            let normalized = normalize_ws(sql_text);
+            if normalized.is_empty() || !looks_like_sql_statement(normalized.as_str()) {
+                return;
+            }
+
+            let tokens: Vec<&str> = normalized.split_whitespace().collect();
+            if tokens.is_empty() {
+                return;
+            }
+            let upper_tokens: Vec<String> =
+                tokens.iter().map(|token| token.to_ascii_uppercase()).collect();
+
+            for i in 0..upper_tokens.len() {
+                let current = upper_tokens[i].as_str();
+                match current {
+                    "FROM" | "JOIN" | "UPDATE" => {
+                        if let Some(next) = tokens.get(i + 1).and_then(|token| sanitize_sql_identifier(token)) {
+                            push_sql_dep(out, "sql_table_ref", next);
+                        }
+                    }
+                    "INTO" => {
+                        if i > 0 {
+                            let prev = upper_tokens[i - 1].as_str();
+                            if matches!(prev, "INSERT" | "MERGE") {
+                                if let Some(next) = tokens.get(i + 1).and_then(|token| sanitize_sql_identifier(token)) {
+                                    push_sql_dep(out, "sql_table_ref", next);
+                                }
+                            }
+                        }
+                    }
+                    "DELETE" => {
+                        if upper_tokens.get(i + 1).map(|s| s.as_str()) == Some("FROM") {
+                            if let Some(next) = tokens.get(i + 2).and_then(|token| sanitize_sql_identifier(token)) {
+                                push_sql_dep(out, "sql_table_ref", next);
+                            }
+                        }
+                    }
+                    "CREATE" => {
+                        if upper_tokens.get(i + 1).map(|s| s.as_str()) == Some("FOREIGN")
+                            && upper_tokens.get(i + 2).map(|s| s.as_str()) == Some("SERVER")
+                        {
+                            if let Some(server_name) =
+                                tokens.get(i + 3).and_then(|token| sanitize_sql_identifier(token))
+                            {
+                                push_sql_dep(out, "sql_gateway_server", server_name);
+                            }
+                        } else if upper_tokens.get(i + 1).map(|s| s.as_str()) == Some("FOREIGN")
+                            && upper_tokens.get(i + 2).map(|s| s.as_str()) == Some("TABLE")
+                        {
+                            if let Some(table_name) =
+                                tokens.get(i + 3).and_then(|token| sanitize_sql_identifier(token))
+                            {
+                                push_sql_dep(out, "sql_gateway_foreign_table", table_name);
+                            }
+
+                            for j in (i + 4)..upper_tokens.len().saturating_sub(1) {
+                                if upper_tokens[j] == "SERVER" {
+                                    if let Some(server_name) = tokens
+                                        .get(j + 1)
+                                        .and_then(|token| sanitize_sql_identifier(token))
+                                    {
+                                        push_sql_dep(out, "sql_gateway_server_ref", server_name);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn rhs_text(node: Node, content: &str) -> Option<String> {
+            let rhs = get_node_children(node)
+                .into_iter()
+                .find(|child| child.kind() == "rhs")?;
+            get_string_at_byte_range(content, rhs.byte_range())
+        }
+
+        fn collect_sql_dependencies_from_tree(root: Node, content: &str) -> Vec<String> {
+            fn walk(node: Node, content: &str, out: &mut HashSet<String>) {
+                match node.kind() {
+                    "embedded_sql_amp" | "embedded_sql_hash" => {
+                        let text = get_node_children(node)
+                            .into_iter()
+                            .find(|child| child.kind() == "paren_fenced_text")
+                            .and_then(|sql_body| {
+                                get_string_at_byte_range(content, sql_body.byte_range())
+                            })
+                            .or_else(|| get_string_at_byte_range(content, node.byte_range()));
+                        if let Some(text) = text {
+                            push_sql_dep(out, "embedded_sql", text.clone());
+                            collect_sql_dependencies_from_text(text.as_str(), out);
+                        }
+                    }
+                    "sql_field_reference" => {
+                        if let Some(field_ref) = get_string_at_byte_range(content, node.byte_range()) {
+                            push_sql_dep(out, "sql_field_ref", field_ref);
+                        }
+                    }
+                    "class_keyword_sql_table_name" => {
+                        if let Some(table_name) = rhs_text(node, content) {
+                            push_sql_dep(out, "sql_table", table_name);
+                        }
+                    }
+                    "query_keyword_sql_view_name" => {
+                        if let Some(view_name) = rhs_text(node, content) {
+                            push_sql_dep(out, "sql_view", view_name);
+                        }
+                    }
+                    "method_keyword_sql_name" => {
+                        if let Some(method_sql_name) = rhs_text(node, content) {
+                            push_sql_dep(out, "sql_method_name", method_sql_name);
+                        }
+                    }
+                    "property_keyword_sql_field_name" => {
+                        if let Some(property_sql_field_name) = rhs_text(node, content) {
+                            push_sql_dep(out, "sql_property_field", property_sql_field_name);
+                        }
+                    }
+                    "query_body_content" => {
+                        if let Some(query_sql) = get_string_at_byte_range(content, node.byte_range()) {
+                            collect_sql_dependencies_from_text(query_sql.as_str(), out);
+                        }
+                    }
+                    "string_literal" => {
+                        if let Some(raw_literal) = get_string_at_byte_range(content, node.byte_range()) {
+                            if let Some(unquoted) = unquote_objectscript_string(raw_literal.as_str())
+                            {
+                                collect_sql_dependencies_from_text(unquoted.as_str(), out);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    walk(child, content, out);
+                }
+            }
+
+            let mut deps: HashSet<String> = HashSet::new();
+            walk(root, content, &mut deps);
+            let mut deps_vec: Vec<String> = deps.into_iter().collect();
+            deps_vec.sort();
+            deps_vec
+        }
+
+        fn collect_oref_method_call_vars_from_tree(root: Node, content: &str) -> Vec<String> {
+            fn walk(node: Node, content: &str, out: &mut HashSet<String>) {
+                match node.kind() {
+                    "instance_method_call" => {
+                        if let Some(base) = get_node_children(node).first().copied() {
+                            if base.kind() == "lvn" {
+                                if let Some(name) = get_string_at_byte_range(content, base.byte_range()) {
+                                    let trimmed = name.trim();
+                                    if !trimmed.is_empty() {
+                                        out.insert(trimmed.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "oref_chain_expr" => {
+                        let children = get_node_children(node);
+                        let has_method_segment = children.iter().any(|child| {
+                            if child.kind() != "oref_chain_segment" {
+                                return false;
+                            }
+                            child
+                                .named_child(0)
+                                .map(|inner| inner.kind() == "oref_method")
+                                .unwrap_or(false)
+                        });
+
+                        if has_method_segment {
+                            if let Some(base) = children.first().copied() {
+                                if base.kind() == "lvn" {
+                                    if let Some(name) =
+                                        get_string_at_byte_range(content, base.byte_range())
+                                    {
+                                        let trimmed = name.trim();
+                                        if !trimmed.is_empty() {
+                                            out.insert(trimmed.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    walk(child, content, out);
+                }
+            }
+
+            let mut vars: HashSet<String> = HashSet::new();
+            walk(root, content, &mut vars);
+            let mut vars_vec: Vec<String> = vars.into_iter().collect();
+            vars_vec.sort();
+            vars_vec
+        }
+
+        let mut trackers: HashMap<ClassId, ClassDependencyTracker> = HashMap::new();
+
+        let mut local_semantic_by_class: HashMap<ClassId, LocalSemanticModelId> = HashMap::new();
+        let mut sql_deps_by_class: HashMap<ClassId, Vec<String>> = HashMap::new();
+        let mut oref_call_vars_by_class: HashMap<ClassId, Vec<String>> = HashMap::new();
+        for document in self.documents.values() {
+            let Some(class_id) = document.class_id else {
+                continue;
+            };
+            let Some(lsm_id) = document.local_semantic_model_id else {
+                continue;
+            };
+            local_semantic_by_class.insert(class_id, lsm_id);
+            sql_deps_by_class.insert(
+                class_id,
+                collect_sql_dependencies_from_tree(document.tree.root_node(), document.content.as_str()),
+            );
+            oref_call_vars_by_class.insert(
+                class_id,
+                collect_oref_method_call_vars_from_tree(
+                    document.tree.root_node(),
+                    document.content.as_str(),
+                ),
+            );
+        }
+
+        let mut foreign_tables: HashSet<String> = HashSet::new();
+        for deps in sql_deps_by_class.values() {
+            for dep in deps {
+                if let Some(table_name) = dep.strip_prefix("sql_gateway_foreign_table:") {
+                    foreign_tables.insert(table_name.to_ascii_lowercase());
+                }
+            }
+        }
+
+        if !foreign_tables.is_empty() {
+            for deps in sql_deps_by_class.values_mut() {
+                let mut extra: HashSet<String> = HashSet::new();
+                for dep in deps.iter() {
+                    if let Some(table_name) = dep.strip_prefix("sql_table_ref:") {
+                        if foreign_tables.contains(&table_name.to_ascii_lowercase()) {
+                            extra.insert(format!("sql_gateway_table_ref:{table_name}"));
+                        }
+                    }
+                }
+
+                deps.extend(extra);
+                deps.sort();
+                deps.dedup();
+            }
+        }
+
+        let class_len = self.global_semantic_model.classes.len();
+        for class_index in 0..class_len {
+            let class_id = ClassId(class_index);
+            let Some(class) = self.global_semantic_model.get_class(class_index) else {
+                continue;
+            };
+            if !class.active {
+                continue;
+            }
+
+            let class_name = class.name.clone();
+            let class_method_calls = class.method_calls.clone();
+            let inherited_classes = class.inherited_classes.clone();
+            let imported_classes = class.imports.clone();
+
+            let mut tracker = ClassDependencyTracker::new();
+
+            tracker.method_dependencies = class_method_calls
+                .into_iter()
+                .filter(|site| site.callee_class != class_name)
+                .collect();
+
+            let mut class_deps: HashSet<ClassDependencyRef> = HashSet::new();
+            for dep_id in inherited_classes.iter().chain(imported_classes.iter()) {
+                let Some(dep_class) = self.global_semantic_model.get_class(dep_id.0) else {
+                    continue;
+                };
+                class_deps.insert(ClassDependencyRef {
+                    class_name: dep_class.name.clone(),
+                    class_id: Some(*dep_id),
+                });
+            }
+            tracker.class_dependencies = class_deps.into_iter().collect();
+            tracker
+                .class_dependencies
+                .sort_by(|a, b| a.class_name.cmp(&b.class_name));
+
+            let mut oref_defs_by_name: HashMap<String, HashSet<ClassDependencyRef>> =
+                HashMap::new();
+            let mut oref_deps: HashSet<ClassDependencyRef> = HashSet::new();
+            if let Some(public_orefs) = self.global_semantic_model.orefs.get(&class_id) {
+                for oref in public_orefs {
+                    if oref.class_name == class_name {
+                        continue;
+                    }
+                    oref_defs_by_name
+                        .entry(oref.name.clone())
+                        .or_insert_with(HashSet::new)
+                        .insert(ClassDependencyRef {
+                            class_name: oref.class_name.clone(),
+                            class_id: oref.class_id,
+                        });
+                }
+            }
+
+            let mut variable_deps: HashSet<String> = HashSet::new();
+            if let Some(public_variables) = self.global_semantic_model.variables.get(&class_id) {
+                collect_variable_dependencies(
+                    public_variables,
+                    class_name.as_str(),
+                    &self.pub_var_defs,
+                    &mut variable_deps,
+                );
+            }
+
+            if let Some(local_semantic_id) = local_semantic_by_class.get(&class_id).copied() {
+                if let Some(local_semantic_model) =
+                    self.global_semantic_model.get_local_semantic(local_semantic_id)
+                {
+                    for oref in &local_semantic_model.orefs {
+                        if oref.class_name == class_name {
+                            continue;
+                        }
+                        oref_defs_by_name
+                            .entry(oref.name.clone())
+                            .or_insert_with(HashSet::new)
+                            .insert(ClassDependencyRef {
+                                class_name: oref.class_name.clone(),
+                                class_id: oref.class_id,
+                            });
+                    }
+
+                    collect_variable_dependencies(
+                        &local_semantic_model.variables,
+                        class_name.as_str(),
+                        &self.pub_var_defs,
+                        &mut variable_deps,
+                    );
+                }
+            }
+
+            if let Some(oref_call_vars) = oref_call_vars_by_class.get(&class_id) {
+                for oref_var_name in oref_call_vars {
+                    if let Some(target_classes) = oref_defs_by_name.get(oref_var_name) {
+                        for target in target_classes {
+                            oref_deps.insert(ClassDependencyRef {
+                                class_name: target.class_name.clone(),
+                                class_id: target.class_id,
+                            });
+                        }
+                    }
+                }
+            }
+
+            tracker.oref_dependencies = oref_deps.into_iter().collect();
+            tracker
+                .oref_dependencies
+                .sort_by(|a, b| a.class_name.cmp(&b.class_name));
+            tracker.variable_dependencies = variable_deps.into_iter().collect();
+            tracker.variable_dependencies.sort();
+            tracker.sql_dependencies = sql_deps_by_class.get(&class_id).cloned().unwrap_or_default();
+
+            trackers.insert(class_id, tracker);
+        }
+
+        self.dependency_trackers = trackers;
+        successful_exit("ProjectData", "rebuild_dependency_trackers");
     }
 
     /// Recomputes the import list for the class defined in `url`.
@@ -1764,6 +2388,35 @@ impl ProjectData {
         successful_exit("ProjectData", "get_method_overrides");
         locations
     }
+
+    /// Return dependency tracker snapshots, optionally filtered by class name.
+    ///
+    /// When `class_name` is provided, returns at most one entry for that class.
+    /// When omitted, returns all tracked classes sorted by class name.
+    pub fn get_dependency_trackers(
+        &self,
+        class_name: Option<&str>,
+    ) -> Vec<(String, ClassDependencyTracker)> {
+        let mut results = Vec::new();
+
+        if let Some(class_name) = class_name {
+            let Some(class_id) = self.classes.get(class_name).copied() else {
+                return results;
+            };
+            if let Some(tracker) = self.dependency_trackers.get(&class_id) {
+                results.push((class_name.to_string(), tracker.clone()));
+            }
+            return results;
+        }
+
+        for (name, class_id) in &self.classes {
+            if let Some(tracker) = self.dependency_trackers.get(class_id) {
+                results.push((name.clone(), tracker.clone()));
+            }
+        }
+        results.sort_by(|a, b| a.0.cmp(&b.0));
+        results
+    }
 }
 
 impl ProjectState {
@@ -1784,6 +2437,8 @@ impl ProjectState {
                 pub_method_defs: HashMap::new(),
                 pub_var_defs: HashMap::new(),
                 override_index: OverrideIndex::new(),
+                pub_oref_defs: HashMap::new(),
+                dependency_trackers: HashMap::new(),
             }),
         }
     }

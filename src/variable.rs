@@ -1,6 +1,7 @@
 use crate::common::{
     find_return_type, find_var_type_from_expression, generic_skipping_statements,
     get_node_children, get_string_at_byte_range, start_of_function, successful_exit,
+    find_class_method_calls_in_expression
 };
 use crate::parse_structures::{ReturnType, VarType, Variable};
 use tree_sitter::{Node, Range};
@@ -10,35 +11,42 @@ use tree_sitter::{Node, Range};
 /// This inspects the expression to infer `VarType`s (via `find_var_type_from_expression`) and also
 /// returns dependency lists:
 /// - `var_refs`: referenced variable names
-/// - `property_refs`: referenced instance properties
+/// - `class_reference`: the class that this variable is an instance of (only applicable for Orefs)
 ///
 /// Returns a tuple of:
-/// `(variable, rhs_range, var_refs, property_refs)`.
+/// `(variable, rhs_range, var_refs, class_reference)`.
 pub fn build_variable_from_set_argument_rhs(
     node: Node,
     var_name: String,
     content: &str,
     is_public: bool,
     var_range: Range,
-) -> (Variable, Range, Vec<String>, Vec<String>) {
+) -> (Variable, Range, Vec<String>, Vec<(String, String)>) {
     start_of_function(
         "Building Variable (No Struct)",
         "build_variable_from_set_argument_rhs",
     );
     let mut var_refs = Vec::new();
-    let mut property_refs = Vec::new();
-
+    // (class name, method name)  
+    let mut method_refs = Vec::new();
+    let mut is_oref = false;
     let argument_value = find_var_type_from_expression(node.clone(), content);
     for val in argument_value.clone() {
-        if let VarType::Gvn(var_name) = val {
+        if let VarType::VarRef(var_name) = val {
             var_refs.push(var_name);
-        } else if let VarType::Lvn(var_name) = val {
-            var_refs.push(var_name);
-        } else if let VarType::Glvn(var_name) = val {
-            var_refs.push(var_name);
-        } else if let VarType::InstanceVariable(property_name) = val {
-            property_refs.push(property_name);
+        }  
+        else if let VarType::ClassMethodCall = val { 
+            let (is_oref_created, calls) = find_class_method_calls_in_expression(node, content);
+
+            for (class_name, method_name) in calls {
+                method_refs.push((class_name, method_name));
+            } 
+
+            is_oref = is_oref_created;           
         }
+        // else if let VarType::InstanceVariable(property_name) = val {
+        //     property_refs.push(property_name);
+        // }
     }
     successful_exit(
         "Building Variable (No Struct)",
@@ -46,10 +54,10 @@ pub fn build_variable_from_set_argument_rhs(
     );
 
     (
-        Variable::new(var_name, None, argument_value, is_public),
+        Variable::new(var_name, None, argument_value, is_public, is_oref),
         var_range,
         var_refs,
-        property_refs,
+        method_refs,
     )
 }
 
@@ -58,7 +66,6 @@ pub fn build_variable_from_set_argument_rhs(
 /// Extracts an optional declared argument type and an optional default value. If the default value
 /// is an `expression`, this function also infers `VarType`s and collects dependency lists:
 /// - `var_refs`: referenced variable names (GVN/LVN/GLVN)
-/// - `property_refs`: referenced instance properties
 ///
 /// Returns a tuple of:
 /// `(variable, arg_range, var_refs, property_refs)`.
@@ -68,16 +75,18 @@ pub fn build_variable_from_argument(
     content: &str,
     is_public: bool,
     var_name_range: Range,
-) -> (Variable, Range, Vec<String>, Vec<String>) {
+) -> (Variable, Range, Vec<String>, Vec<(String, String)>) {
     start_of_function(
         "Building Variable (No Struct)",
         "build_variable_from_argument",
     );
     let children = get_node_children(node.clone());
     let mut argument_type = None;
-    let mut argument_value: Vec<VarType> = Vec::new();
+    let mut argument_values = Vec::new();
+    // (class name, method name)  
+    let mut method_refs = Vec::new();
+    let mut is_oref = false;
     let mut var_refs = Vec::new();
-    let mut property_refs = Vec::new();
     // each node is an argument
     for node in children[1..].iter() {
         if node.kind() == "return_type" {
@@ -112,82 +121,40 @@ pub fn build_variable_from_argument(
                 continue;
             }
         } else if node.kind() == "default_argument_value" {
-            let Some(arg_content_node) = node.named_child(0) else {
-                eprintln!("Warning: failed to get node child at index 0, expected arg value to be there. Node (default_argument_value) is {:?}", node);
-                generic_skipping_statements("build_variable_from_argument", node.kind(), "Node");
+            let Some(default_value_node_type) = node.named_child(0) else {
+                eprintln!("Warning: failed to get default_argument_value child's node");
                 continue;
             };
-            let Some(arg_content) =
-                get_string_at_byte_range(content, arg_content_node.byte_range())
-            else {
-                eprintln!(
-                    "Warning: failed to get string for method arg value node. Node is {:?}",
-                    arg_content_node
-                );
-                generic_skipping_statements(
-                    "build_variable_from_argument",
-                    arg_content_node.kind(),
-                    "Node",
-                );
-                continue;
-            };
-            match arg_content_node.kind() {
-                "string_literal" => {
-                    if let Some(arg) = argument_type.as_ref() {
-                        if *arg != ReturnType::String {
-                            eprintln!(
-                                "default_argument_value ({:?}) is a string, but specified type ({:?}) is not",
-                                arg_content, arg
-                            );
-                            generic_skipping_statements(
-                                "build_variable_from_argument",
-                                arg_content_node.kind(),
-                                "Node",
-                            );
-                            continue;
-                        }
-                    }
-                    argument_value.push(VarType::String);
+
+            if default_value_node_type.kind() == "expression" {
+                let (is_oref_created, calls) = find_class_method_calls_in_expression(default_value_node_type, content);
+                for (class_name, method_name) in calls {
+                    method_refs.push((class_name, method_name));
+                } 
+                argument_values = find_var_type_from_expression(node.clone(), content);
+                for val in argument_values.clone() {
+                    if let VarType::VarRef(var_name) = val {
+                        var_refs.push(var_name);
+                    } 
+                    
                 }
-                "numeric_literal" => {
-                    if argument_type.is_some()
-                        && argument_type != Some(ReturnType::Number)
-                        && argument_type != Some(ReturnType::Integer)
-                        && argument_type != Some(ReturnType::TinyInteger)
-                    {
-                        eprintln!("default_argument_value is a number, but specified type is not");
-                        generic_skipping_statements(
-                            "build_variable_from_argument",
-                            arg_content_node.kind(),
-                            "Node",
-                        );
-                        continue;
-                    }
-                    argument_value.push(VarType::Number);
-                }
-                "expression" => {
-                    argument_value = find_var_type_from_expression(node.clone(), content);
-                    for val in argument_value.clone() {
-                        if let VarType::Gvn(var_name) = val {
-                            var_refs.push(var_name);
-                        } else if let VarType::Lvn(var_name) = val {
-                            var_refs.push(var_name);
-                        } else if let VarType::Glvn(var_name) = val {
-                            var_refs.push(var_name);
-                        } else if let VarType::InstanceVariable(property_name) = val {
-                            property_refs.push(property_name);
-                        }
-                    }
-                }
-                _ => {
-                    eprintln!("Unexpected Method Arg Value {:?}", arg_content_node.kind());
-                    generic_skipping_statements(
-                        "build_variable_from_argument",
-                        arg_content_node.kind(),
-                        "Node",
-                    );
+                is_oref = is_oref_created;
+            }
+
+            else if default_value_node_type.kind() == "identifier" {
+                let Some(default_value_str) = get_string_at_byte_range(content, default_value_node_type.byte_range()) else {
                     continue;
-                }
+                };
+                var_refs.push(default_value_str.clone());
+                argument_values.push(VarType::VarRef(default_value_str));
+            }
+
+            else if default_value_node_type.kind() == "string_literal" { 
+                argument_values.push(VarType::String);
+            }
+
+            else if default_value_node_type.kind() == "numeric_literal" { 
+                argument_values.push(VarType::Number);
             }
         }
     }
@@ -196,10 +163,10 @@ pub fn build_variable_from_argument(
         "build_variable_from_argument",
     );
     (
-        Variable::new(var_name, argument_type, argument_value, is_public),
+        Variable::new(var_name, argument_type, argument_values, is_public, is_oref),
         var_name_range,
         var_refs,
-        property_refs,
+        method_refs
     )
 }
 
@@ -213,12 +180,14 @@ impl Variable {
         arg_type: Option<ReturnType>,
         var_type: Vec<VarType>,
         is_public: bool,
+        is_oref: bool,
     ) -> Self {
         Self {
             name: var_name,
             arg_type,
             var_type,
             is_public,
+            is_oref
         }
     }
 }

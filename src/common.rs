@@ -1,6 +1,6 @@
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
-    ClassId, CodeMode, Language, MethodCallSite, ReturnType, UnresolvedCallSite, VarType,
+    ClassId, CodeMode, Language, ReturnType, UnresolvedCallSite, VarType,
 };
 use crate::scope_structures::{ClassGlobalSymbolId, ScopeId};
 use crate::scope_tree::ScopeTree;
@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range as CoreRange;
 use tower_lsp::lsp_types::{Position, Range as LspRange, Url};
 use tree_sitter::{Node, Point, Range as TsRange, Range, Tree};
+use crate::dependency_tracker::MethodCallSite;
 
 pub fn print_statements_exit_method_overrides_fn(
     method_name: &str,
@@ -429,12 +430,12 @@ pub fn get_expr_atom_var_type(node: Node, content: &str) -> Option<VarType> {
         "gvn" => {
             let var_name = content[node.byte_range()].to_string();
             // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::Gvn(var_name))
+            Some(VarType::VarRef(var_name))
         }
         "lvn" => {
             let var_name = content[node.byte_range()].to_string();
             // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::Lvn(var_name))
+            Some(VarType::VarRef(var_name))
         }
         "instance_variable" => {
             let property_name = match node
@@ -549,7 +550,7 @@ pub fn find_var_type_from_expression(node: Node, content: &str) -> Vec<VarType> 
                 generic_exit_statements("COMMON (no struct)", "find_var_type_from_expression");
                 return var_types;
             };
-            var_types.push(VarType::Gvn(var_name));
+            var_types.push(VarType::VarRef(var_name));
         }
     } else {
         let Some(expr_atom_type) = get_expr_atom_var_type(node_child, content) else {
@@ -750,12 +751,160 @@ pub fn method_name_from_identifier_node(
     }
 }
 
+/// Extracts `(class_name, method_name)` from a `class_method_call` node.
+///
+/// Expected shape is `##class(Some.Class).Method(args...)`. This uses kind-based child lookup so
+/// it remains resilient if child indices shift across grammar versions.
+pub fn get_class_and_method_name_from_class_method_call(
+    node: Node,
+    content: &str,
+) -> Option<(String, String)> {
+    start_of_function(
+        "COMMON (no struct)",
+        "get_class_and_method_name_from_class_method_call",
+    );
+    if node.kind() != "class_method_call" {
+        eprintln!(
+            "Warning: expected class_method_call node, got kind {:?}",
+            node.kind()
+        );
+        generic_exit_statements(
+            "COMMON (no struct)",
+            "get_class_and_method_name_from_class_method_call",
+        );
+        return None;
+    }
+
+    let children = get_node_children(node);
+    let Some(class_ref) = children
+        .iter()
+        .find(|child| child.kind() == "class_ref")
+        .copied()
+    else {
+        eprintln!(
+            "Warning: class_method_call node is missing class_ref child. Node: {:?}",
+            node
+        );
+        generic_exit_statements(
+            "COMMON (no struct)",
+            "get_class_and_method_name_from_class_method_call",
+        );
+        return None;
+    };
+
+    let Some(method_name_node) = children
+        .iter()
+        .find(|child| child.kind() == "method_name")
+        .copied()
+    else {
+        eprintln!(
+            "Warning: class_method_call node is missing method_name child. Node: {:?}",
+            node
+        );
+        generic_exit_statements(
+            "COMMON (no struct)",
+            "get_class_and_method_name_from_class_method_call",
+        );
+        return None;
+    };
+
+    let class_ref_children = get_node_children(class_ref);
+    let Some(class_name_node) = class_ref_children
+        .iter()
+        .find(|child| child.kind() == "class_name")
+        .copied()
+    else {
+        eprintln!(
+            "Warning: class_ref node is missing class_name child. Node: {:?}",
+            class_ref
+        );
+        generic_exit_statements(
+            "COMMON (no struct)",
+            "get_class_and_method_name_from_class_method_call",
+        );
+        return None;
+    };
+
+    let Some(class_name) = get_string_at_byte_range(content, class_name_node.byte_range()) else {
+        eprintln!(
+            "Warning: failed to read class name from class_name node {:?}",
+            class_name_node
+        );
+        generic_exit_statements(
+            "COMMON (no struct)",
+            "get_class_and_method_name_from_class_method_call",
+        );
+        return None;
+    };
+
+    let Some(method_name) = get_string_at_byte_range(content, method_name_node.byte_range()) else {
+        eprintln!(
+            "Warning: failed to read method name from method_name node {:?}",
+            method_name_node
+        );
+        generic_exit_statements(
+            "COMMON (no struct)",
+            "get_class_and_method_name_from_class_method_call",
+        );
+        return None;
+    };
+
+    successful_exit(
+        "COMMON (no struct)",
+        "get_class_and_method_name_from_class_method_call",
+    );
+    Some((class_name, method_name))
+}
+
+/// Walks an expression subtree and collects all `class_method_call` occurrences.
+///
+/// Returns:
+/// - `bool`: `true` if any collected method name is `%New` (case-insensitive), indicating oref creation.
+/// - `Vec<(String, String)>`: `(class_name, method_name)` for each class method call found.
+pub fn find_class_method_calls_in_expression(
+    node: Node,
+    content: &str,
+) -> (bool, Vec<(String, String)>) {
+    start_of_function("COMMON (no struct)", "find_class_method_calls_in_expression");
+
+    fn walk(node: Node, content: &str, found_new: &mut bool, calls: &mut Vec<(String, String)>) {
+        if node.kind() == "class_method_call" {
+            if let Some((class_name, method_name)) =
+                get_class_and_method_name_from_class_method_call(node, content)
+            {
+                if method_name.eq_ignore_ascii_case("%new") {
+                    *found_new = true;
+                }
+                calls.push((class_name, method_name));
+            } else {
+                eprintln!(
+                    "Warning: failed to parse class/method names from class_method_call node {:?}",
+                    node
+                );
+            }
+        }
+
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            walk(child, content, found_new, calls);
+        }
+    }
+
+    let mut found_new = false;
+    let mut calls = Vec::new();
+    walk(node, content, &mut found_new, &mut calls);
+
+    successful_exit("COMMON (no struct)", "find_class_method_calls_in_expression");
+    (found_new, calls)
+}
+
 /// Scans a method definition and returns all *unresolved* method call sites.
 ///
 /// Currently collects:
-/// - `do ##class(Some.Class).Method(args...)` as `class_method_call`
-/// - simple relative-dot instance calls (single `relative_dot_method` segment) as calls on
-///   `current_class`
+/// - `class_method_call` nodes (e.g. `##class(Pkg.Class).Method(...)`)
+/// - simple relative-dot method calls (`..Method(...)`) as calls on `current_class`
+/// - `$CLASSMETHOD(...)`
+/// - `$METHOD(...)` (best-effort; receiver/method are dynamic expressions)
 ///
 /// Each result includes the callee class/method name plus the source range of the call node and
 /// ranges for each argument expression. Resolution to symbols happens later.
@@ -765,196 +914,179 @@ pub fn build_method_calls(
     content: &str,
 ) -> Vec<UnresolvedCallSite> {
     start_of_function("No struct", "build_method_calls");
-    let mut out = Vec::new();
-    let children = get_node_children(method_definition_node);
-    for method_statement in children {
-        if method_statement.kind() != "statement" {
-            continue;
+    fn normalize_dynamic_call_atom(raw: String) -> String {
+        let trimmed = raw.trim();
+        if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+            trimmed[1..trimmed.len() - 1].replace("\"\"", "\"")
+        } else {
+            trimmed.to_string()
         }
-        let Some(cmd) = method_statement.named_child(0) else {
-            eprintln!("Warning: failed to get node child at index 0 for method statement in core method body: {:?}", method_statement);
-            generic_skipping_statements("build_method_calls", "Node", "Node");
-            continue;
-        };
+    }
 
-        match cmd.kind() {
-                "command_do" => {
-                    let Some(do_arg) = cmd.named_child(1) else {
-                        eprintln!("Warning: failed to get node child at index 1 for do command node: {:?}", method_statement);
-                        generic_skipping_statements("build_method_calls", "Node", "Node");
-                        continue;
-                    };
+    fn walk(node: Node, current_class: &str, content: &str, out: &mut Vec<UnresolvedCallSite>) {
+        match node.kind() {
+            "class_method_call" => {
+                let call_range = node.range();
+                let Some((class_ref_name, callee_method)) =
+                    get_class_and_method_name_from_class_method_call(node, content)
+                else {
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        walk(child, current_class, content, out);
+                    }
+                    return;
+                };
+                let arg_ranges: Vec<Range> = get_node_children(node)
+                    .into_iter()
+                    .find(|n| n.kind() == "method_args")
+                    .map(|args_node| {
+                        get_node_children(args_node)
+                            .into_iter()
+                            .map(|a| a.range())
+                            .collect()
+                    })
+                    .unwrap_or_else(Vec::new);
 
-                    match do_arg.kind() {
-                        "class_method_call" => {
-                            //  child(0): class_ref
-                            //  child(1): method name
-                            //  child(2): argument list node
-                            let call_range = do_arg.range();
-                            let Some(class_ref) = do_arg.named_child(0) else {
-                                eprintln!("Warning: failed to get node child at index 0 for do argument node: {:?}", method_statement);
-                                generic_skipping_statements("build_method_calls", "Node", "Node");
-                                continue;
-                            };
-                            let class_ref_name = {
-                                let Some(name_node) = class_ref.named_child(1) else {
-                                    eprintln!("Warning: failed to get node child at index 1 for class ref node: {:?}", method_statement);
-                                    generic_skipping_statements(
-                                        "build_method_calls",
-                                        "Node",
-                                        "Node",
-                                    );
-                                    continue;
-                                };
-                                let Some(s) =
-                                    get_string_at_byte_range(content, name_node.byte_range())
-                                else {
-                                    eprintln!("Warning: failed to get string content from content: {:?} for class name node. Expected content to be a class name.", content);
-                                    generic_skipping_statements(
-                                        "build_method_calls",
-                                        "Node",
-                                        "Node",
-                                    );
-                                    continue;
-                                };
-                                s
-                            };
+                out.push(UnresolvedCallSite {
+                    callee_class: class_ref_name,
+                    callee_method,
+                    call_range,
+                    arg_ranges,
+                });
+            }
+            "relative_dot_method" => {
+                // Keep the prior behavior: only record simple `..Method(...)` calls.
+                let Some(parent) = node.parent() else {
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        walk(child, current_class, content, out);
+                    }
+                    return;
+                };
+                if parent.kind() != "instance_method_call" {
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        walk(child, current_class, content, out);
+                    }
+                    return;
+                }
+                if get_node_children(parent).len() != 1 {
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        walk(child, current_class, content, out);
+                    }
+                    return;
+                }
 
-                            let callee_method = {
-                                let Some(m) = do_arg.named_child(1) else {
-                                    eprintln!("Warning: failed to get node child at index 1 for do argument node: {:?}", method_statement);
-                                    generic_skipping_statements(
-                                        "build_method_calls",
-                                        "Node",
-                                        "Node",
-                                    );
-                                    continue;
-                                };
-                                let Some(s) = get_string_at_byte_range(content, m.byte_range())
-                                else {
-                                    eprintln!("Warning: failed to get string content from content: {:?} for do argument node. Expected content to be a method name.", content);
-                                    generic_skipping_statements(
-                                        "build_method_calls",
-                                        "Node",
-                                        "Node",
-                                    );
-                                    continue;
-                                };
-                                s
-                            };
+                let call_range = node.range();
+                let Some(oref_method) = node.named_child(0) else {
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        walk(child, current_class, content, out);
+                    }
+                    return;
+                };
+                let Some(method_name_node) = oref_method.named_child(0) else {
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        walk(child, current_class, content, out);
+                    }
+                    return;
+                };
+                let Some(callee_method) =
+                    get_string_at_byte_range(content, method_name_node.byte_range())
+                else {
+                    let mut cursor = node.walk();
+                    for child in node.named_children(&mut cursor) {
+                        walk(child, current_class, content, out);
+                    }
+                    return;
+                };
+                let arg_ranges: Vec<Range> = oref_method
+                    .named_child(1)
+                    .map(|args_node| {
+                        get_node_children(args_node)
+                            .into_iter()
+                            .map(|a| a.range())
+                            .collect()
+                    })
+                    .unwrap_or_else(Vec::new);
 
-                            let arg_ranges: Vec<Range> = do_arg
-                                .named_child(2)
-                                .map(|args_node| {
-                                    get_node_children(args_node)
-                                        .into_iter()
-                                        .map(|a| a.range())
-                                        .collect()
-                                })
-                                .unwrap_or_else(Vec::new);
+                out.push(UnresolvedCallSite {
+                    callee_class: current_class.to_string(),
+                    callee_method,
+                    call_range,
+                    arg_ranges,
+                });
+            }
+            "dollar_classmethod" => {
+                let children = get_node_children(node);
+                let class_name_node = children.iter().find(|child| child.kind() == "class_name");
+                let method_name_node = children.iter().find(|child| child.kind() == "method_name");
 
-                            out.push(UnresolvedCallSite {
-                                callee_class: class_ref_name,
-                                callee_method,
-                                call_range,
-                                arg_ranges,
-                            });
-                        }
-
-                        "instance_method_call" => {
-                            // only handle relative-dot method calls with no chains for now for simplicity
-                            let parts = get_node_children(do_arg);
-                            if parts.len() != 1 {
-                                eprintln!("Haven't yet implemented method calls with chains.");
-                                generic_skipping_statements("build_method_calls", "Node", "Node");
-                                continue;
-                            }
-                            let Some(rel) = parts.get(0) else {
-                                eprintln!("Warning: failed to get index 0 from do parameter");
-                                generic_skipping_statements("build_method_calls", "Node", "Node");
-                                continue;
-                            };
-                            if rel.kind() != "relative_dot_method" {
-                                eprintln!("Warning: expected node to be a relative dot method node, but it was a a {:?}", rel.kind());
-                                generic_skipping_statements("build_method_calls", "Node", "Node");
-                                continue;
-                            }
-
-                            let call_range = rel.range();
-
-                            // oref_method node in your earlier code
-                            let Some(oref_method) = rel.named_child(0) else {
-                                eprintln!("Warning: expected node child to be an oref method node, but instead was None. Node is {:?}", rel);
-                                generic_skipping_statements("build_method_calls", "Node", "Node");
-                                continue;
-                            };
-
-                            let callee_method = {
-                                let Some(m) = oref_method.named_child(0) else {
-                                    eprintln!("Warning: expected node child to hold the callee method name, but instead was None. Node is {:?}", oref_method);
-                                    generic_skipping_statements(
-                                        "build_method_calls",
-                                        "Node",
-                                        "Node",
-                                    );
-                                    continue;
-                                };
-                                let Some(s) = get_string_at_byte_range(content, m.byte_range())
-                                else {
-                                    eprintln!("Warning: Failed to get string from content: {:?} for node: {:?}", content, m);
-                                    continue;
-                                };
-                                s
-                            };
-
-                            let arg_ranges: Vec<Range> = oref_method
-                                .named_child(1)
-                                .map(|args_node| {
-                                    get_node_children(args_node)
-                                        .into_iter()
-                                        .map(|a| a.range())
-                                        .collect()
-                                })
-                                .unwrap_or_else(Vec::new);
-
-                            out.push(UnresolvedCallSite {
-                                callee_class: current_class.to_string(),
-                                callee_method,
-                                call_range,
-                                arg_ranges,
-                            });
-                        }
-
-                        _ => {
-                            // ignore other DO forms for now
-                            eprintln!(
-                                "Warning: Unhandled DO command form for building method calls."
-                            );
-                            generic_skipping_statements("build_method_calls", "Node", "Node");
-                            continue;
-                        }
+                if let (Some(class_name_node), Some(method_name_node)) =
+                    (class_name_node, method_name_node)
+                {
+                    let class_name = get_string_at_byte_range(content, class_name_node.byte_range())
+                        .map(normalize_dynamic_call_atom);
+                    let method_name =
+                        get_string_at_byte_range(content, method_name_node.byte_range())
+                            .map(normalize_dynamic_call_atom);
+                    if let (Some(callee_class), Some(callee_method)) = (class_name, method_name) {
+                        let arg_ranges: Vec<Range> = children
+                            .iter()
+                            .filter(|child| child.kind() == "method_arg")
+                            .map(|child| child.range())
+                            .collect();
+                        out.push(UnresolvedCallSite {
+                            callee_class,
+                            callee_method,
+                            call_range: node.range(),
+                            arg_ranges,
+                        });
                     }
                 }
-
-                "command_job" => {
-                    // TODO: implement job statement parsing similarly
-                    eprintln!(
-                        "Warning: unhandled node command (JOB command) for building method calls."
-                    );
-                    generic_skipping_statements("build_method_calls", "Node", "Node");
-                    continue;
-                }
-
-                _ => {
-                    eprintln!(
-                        "Warning: unhandled node command {:?} for building method calls.",
-                        cmd.kind()
-                    );
-                    generic_skipping_statements("build_method_calls", "Node", "Node");
-                    continue;
+            }
+            "dollar_method" => {
+                let children = get_node_children(node);
+                let method_like_nodes: Vec<Node> = children
+                    .iter()
+                    .copied()
+                    .filter(|child| child.kind() == "class_name")
+                    .collect();
+                if method_like_nodes.len() >= 2 {
+                    let class_name =
+                        get_string_at_byte_range(content, method_like_nodes[0].byte_range())
+                            .map(normalize_dynamic_call_atom);
+                    let method_name =
+                        get_string_at_byte_range(content, method_like_nodes[1].byte_range())
+                            .map(normalize_dynamic_call_atom);
+                    if let (Some(callee_class), Some(callee_method)) = (class_name, method_name) {
+                        let arg_ranges: Vec<Range> = children
+                            .iter()
+                            .filter(|child| child.kind() == "method_arg")
+                            .map(|child| child.range())
+                            .collect();
+                        out.push(UnresolvedCallSite {
+                            callee_class,
+                            callee_method,
+                            call_range: node.range(),
+                            arg_ranges,
+                        });
+                    }
                 }
             }
+            _ => {}
+        }
+
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            walk(child, current_class, content, out);
+        }
     }
+
+    let mut out = Vec::new();
+    walk(method_definition_node, current_class, content, &mut out);
     successful_exit("COMMON (no struct)", "build_method_calls");
     out
 }

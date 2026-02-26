@@ -3,6 +3,7 @@ use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
     Class, ClassId, DfsState, Language, LocalSemanticModelId, Method,
     MethodRef, PrivateMethodId, PublicMethodId, PublicMethodRef, PublicVarId, Variable,
+    Oref, PublicOrefId
 };
 use crate::scope_structures::{
     ClassGlobalSymbol, ClassGlobalSymbolId, MethodGlobalSymbol, MethodGlobalSymbolId,
@@ -18,6 +19,10 @@ use crate::local_semantic::LocalSemanticModel;
 pub struct GlobalSemanticModel {
     /// Stores public variables per class.
     pub variables: HashMap<ClassId, Vec<Variable>>,
+
+    /// Stores public orefs per class.
+    pub orefs: HashMap<ClassId, Vec<Oref>>,
+
     /// Stores all classes in a workspace.
     pub classes: Vec<Class>,
     /// Stores public methods per class.
@@ -40,6 +45,7 @@ impl GlobalSemanticModel {
     pub fn new() -> Self {
         Self {
             variables: HashMap::new(),
+            orefs: HashMap::new(),
             classes: Vec::new(),
             methods: HashMap::new(),
             private: Vec::new(),
@@ -67,6 +73,27 @@ impl GlobalSemanticModel {
         );
         vars.push(variable);
         successful_exit("GlobalSemanticModel", "new_variable");
+        id
+    }
+
+    /// Given an Oref, adds the Oref to the vec corresponding to the class the oref is defined in.
+    /// Returns PublicOrefId, which corresponds to the index which the Oref is stored.
+    pub(crate) fn new_oref(&mut self, oref: Oref, class_id: &ClassId) -> PublicOrefId {
+        start_of_function("GlobalSemanticModel", "new_oref");
+        let orefs = self.orefs.entry(class_id.clone()).or_insert(Vec::new());
+        let id = PublicOrefId(orefs.len());
+        eprintln!(
+            "current orefs for associated class are: {sep} {:?} {sep}",
+            orefs,
+            sep = "\n\n"
+        );
+        eprintln!(
+            "Info: Adding variable to global semantic model: {sep} {:?} {sep}",
+            oref,
+            sep = "\n\n"
+        );
+        orefs.push(oref);
+        successful_exit("GlobalSemanticModel", "new_oref");
         id
     }
 
@@ -281,6 +308,30 @@ impl GlobalSemanticModel {
         }
     }
 
+    /// Returns the `VariableGlobalSymbol` at the given index for an Oref within the given class.
+    ///
+    /// Logs and returns `None` if the class has no variable symbols recorded or `index` is out of bounds.
+    pub fn get_oref_symbol(
+        &self,
+        class_symbol_id: &ClassGlobalSymbolId,
+        index: usize,
+        class_name: &str,
+    ) -> Option<&VariableGlobalSymbol> {
+        start_of_function("GlobalSemanticModel", "get_variable_symbol");
+        let Some(var_symbols) = self.variable_defs.get(class_symbol_id) else {
+            eprintln!("Warning: no variable symbols are documented in global semantic model for class named {:?}", class_name);
+            generic_exit_statements("GlobalSemanticModel", "get_variable_symbol");
+            return None;
+        };
+        let Some(var_symbol) = var_symbols.get(index) else {
+            eprintln!("Warning: Index {:?} is out of range, failed to get variable symbol from the methods vec: {:?} for class named: {:?}", index, var_symbols, class_name);
+            generic_exit_statements("GlobalSemanticModel", "get_variable_symbol");
+            return None;
+        };
+        successful_exit("GlobalSemanticModel", "get_variable_symbol");
+        Some(var_symbol)
+    }
+
     /// Returns the `VariableGlobalSymbol` for a class symbol by symbol index.
     ///
     /// Logs and returns `None` if the class has no variable symbols recorded or `index` is out of bounds.
@@ -324,6 +375,7 @@ impl GlobalSemanticModel {
         class.clear(class_name, true);
         self.methods.remove(&class_id);
         self.variables.remove(&class_id);
+        self.orefs.remove(&class_id);
         // reset everything in the local semantic model
         let Some(local_semantic_model) = self.private.get_mut(local_semantic_model_id.0) else {
             eprintln!("In reset doc semantics, Error: local model not found");
@@ -424,7 +476,6 @@ impl GlobalSemanticModel {
         range: Range,
         url: Url,
         var_dependencies: Vec<String>,
-        property_dependencies: Vec<String>,
         class_symbol_id: ClassGlobalSymbolId,
     ) -> Option<VariableGlobalSymbolId> {
         start_of_function("GlobalSemanticModel", "new_variable_symbol");
@@ -434,11 +485,8 @@ impl GlobalSemanticModel {
             .or_insert(Vec::new());
         let id: VariableGlobalSymbolId = VariableGlobalSymbolId(defs.len());
         defs.push(VariableGlobalSymbol {
-            name,
             url,
             location: range,
-            var_dependencies,
-            property_dependencies,
         });
         successful_exit("GlobalSemanticModel", "new_variable_symbol");
         Some(id)

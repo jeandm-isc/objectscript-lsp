@@ -50,6 +50,9 @@ fn build_caps(cfg: &Config) -> ServerCapabilities {
         document_symbol_provider: Some(OneOf::Left(true)),
         workspace_symbol_provider: Some(OneOf::Left(true)),
         code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        experimental: Some(serde_json::json!({
+            "objectscriptDependenciesProvider": true
+        })),
 
         // TODO: need to do dotted statement formatting
         // document_formatting_provider: cfg.enable_formatting.then_some(OneOf::Left(true)),

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
-use tower_lsp::lsp_types::Url;
 use tree_sitter::Range;
+use crate::dependency_tracker::MethodCallSite;
 
 /// Stores the Index into `GlobalSemanticModel::classes`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -28,6 +28,12 @@ pub struct PropertyId(pub usize);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ParameterId(pub usize);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct PrivateOrefId(pub usize);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct PublicOrefId(pub usize);
 
 /// Index into `GlobalSemanticModel::private`, the vec that holds all local semantic models in a workspace.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -182,32 +188,12 @@ pub struct ClassMethodCall {
     pub is_public: bool,
 }
 
-// /// TODO: IMPORTANT: For validating oref methods,
-// /// if the method doesn't exist, we need to check
-// /// the properties. It may be a subscript into a
-// /// property
-// ///
-// /// This struct should be used for values where a
-// /// known oref (Registered object) is calling a
-// /// method
-// ///
-// /// Parsed representation of an OREF (object reference) method call.
-// #[derive(Clone, Debug, Eq, PartialEq)]
-// pub struct OrefMethodCall {
-//     pub name: String,
-//     pub class_name: String,
-//     pub method_name: String,
-//     pub is_public: bool,
-// }
-//
-// /// Parsed representation of an OREF creation site (e.g., `##class(X).%New()` assignment).
-// /// Example: set person=##class(Sample.Person).%New()
-// #[derive(Clone, Debug, Eq, PartialEq)]
-// pub struct Oref {
-//     pub name: String,
-//     pub class_name: String,
-//     pub is_public: bool,
-// }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Oref {
+    pub name: String,
+    pub class_name: String,
+    pub class_id: Option<ClassId>,
+}
 
 /// Semantic representation of a variable discovered in a method.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -220,6 +206,8 @@ pub struct Variable {
     pub var_type: Vec<VarType>,
     /// Whether variable is public or not.
     pub is_public: bool,
+    /// True if variable is an instance of a class, false otherwise.
+    pub is_oref: bool,
 }
 
 /// Normalized return/type categories recognized.
@@ -268,9 +256,7 @@ pub enum VarType {
     SystemDefined,
     DollarSf,
     ExtrinsicFunction,
-    Gvn(String),
-    Lvn(String),
-    Glvn(String),
+    VarRef(String),
     Other(String),
 }
 
@@ -291,23 +277,6 @@ pub struct UnresolvedCallSite {
     pub callee_class: String,
     /// Name of method being called (e.g. `"Baz"`).
     pub callee_method: String,
-    /// Range covering the method call.
-    pub call_range: Range,
-    /// Ranges for each argument expression.
-    pub arg_ranges: Vec<Range>,
-}
-
-/// Semantic Representation of a Method Call to an External Method (any method defined outside of the given Class)
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MethodCallSite {
-    /// Name of the method containing the method call.
-    pub caller_method: String,
-    /// Name of Class being called (e.g. `"Foo.Bar"`).
-    pub callee_class: String,
-    /// Name of method being called (e.g. `"Baz"`).
-    pub callee_method: String,
-    /// Resolved public method reference if known; otherwise `None`.
-    pub callee_symbol: Option<PublicMethodRef>,
     /// Range covering the method call.
     pub call_range: Range,
     /// Ranges for each argument expression.

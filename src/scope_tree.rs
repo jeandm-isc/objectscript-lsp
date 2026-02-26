@@ -20,6 +20,8 @@ pub(crate) struct Scope {
     pub(crate) public_var_defs: HashMap<String, VariableGlobalSymbolId>,
     /// Stores variable name -> VariableSymbolId(Index) for private variables defined in this scope.
     pub(crate) private_variable_defs: HashMap<String, VariableSymbolId>,
+    /// Stores oref name -> VariableSymbolId(Index) for private orefs defined in this scope.
+    pub(crate) private_oref_defs: HashMap<String, VariableSymbolId>,
 }
 impl Scope {
     /// Create a new scope node with the given bounds and optional parent.
@@ -32,6 +34,7 @@ impl Scope {
             variable_symbols: Vec::new(),
             public_var_defs: HashMap::new(), // HashMap var name -> GlobalSymbol
             private_variable_defs: HashMap::new(),
+            private_oref_defs: HashMap::new(),
         }
     }
 
@@ -65,20 +68,22 @@ impl Scope {
         name: String,
         location: Range,
         var_dependencies: Vec<String>,
-        property_dependencies: Vec<String>,
     ) -> VariableSymbolId {
         start_of_function("Scope", "new_variable_symbol");
         let sym_id = VariableSymbolId(self.variable_symbols.len());
         self.private_variable_defs.insert(name.clone(), sym_id);
         self.variable_symbols.push(VariableSymbol {
-            name: name.clone(),
             location,
             references: Vec::new(),
             var_dependencies,
-            property_dependencies,
         });
         successful_exit("Scope", "new_variable_symbol");
         sym_id
+    }
+
+    /// Record a private oref definition in this scope by mapping its name to a private variable symbol id.
+    fn new_private_oref_symbol(&mut self, name: String, id: VariableSymbolId) {
+        self.private_oref_defs.insert(name, id);
     }
 
     /// Record a public variable definition in this scope by mapping its name to a global symbol id.
@@ -100,6 +105,11 @@ impl Scope {
         };
         successful_exit("Scope", "get_pub_variable_symbol");
         Some(var_global_symbol_id)
+    }
+
+    /// Look up a private oref definition in this scope by name.
+    pub fn get_private_oref_symbol(&self, name: &str) -> Option<VariableSymbolId> {
+        self.private_oref_defs.get(name).copied()
     }
 }
 
@@ -214,6 +224,7 @@ impl ScopeTree {
             variable_symbols: Vec::new(),
             public_var_defs: HashMap::new(),
             private_variable_defs: HashMap::new(),
+            private_oref_defs: HashMap::new(),
         };
         // update parent to include this scope as a child
         if let Some(parent_scope) = self.scopes.get_mut(&parent) {
@@ -243,16 +254,29 @@ impl ScopeTree {
         name: String,
         range: Range,
         var_deps: Vec<String>,
-        prop_deps: Vec<String>,
     ) -> Option<VariableSymbolId> {
         start_of_function("Scope", "new_variable_symbol");
         let Some(scope) = self.get_mut_scope(range.start_point) else {
             generic_exit_statements("Scope", "new_variable_symbol");
             return None;
         };
-        let sym_id = scope.new_variable_symbol(name.clone(), range, var_deps, prop_deps);
+        let sym_id = scope.new_variable_symbol(name.clone(),range, var_deps);
         successful_exit("Scope", "new_variable_symbol");
         Some(sym_id)
+    }
+
+    /// Define a private oref symbol in the scope containing `range.start_point`.
+    pub fn new_private_oref_symbol(
+        &mut self,
+        name: String,
+        range: Range,
+        id: VariableSymbolId,
+    ) -> Option<()> {
+        let Some(scope) = self.get_mut_scope(range.start_point) else {
+            return None;
+        };
+        scope.new_private_oref_symbol(name, id);
+        Some(())
     }
 
     /// Get a mutable reference to the innermost scope containing `point`.
