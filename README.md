@@ -1,41 +1,72 @@
-# OBJECTSCRIPT LANGUAGE SERVER USING TOWER_LS
-design a language server that will be usable from any editor that has support for tree-sitter grammars (not solely limited to VSCode)
-Features include:
-- diagnostics (find undefined variables, find refs for each symbol)
-- inheritance (for a superclass, find which methods are overridden and by which subclass(es))  (COMPLETED)
-- formatting: turn dotted statements into their corresponding block format  
-- go-to definitions
+# ObjectScript LSP
 
+Language Server Protocol implementation for InterSystems ObjectScript using `tower-lsp` + `tree-sitter`.
 
-### Completed 
-1. Initial Build:
-   the initial build (DONE):
-   - sets the procedure block default setting
-   - sets the default language
-   - sets the inheritance direction if specified
-   - builds the method struct for each method → initial_build_method()
-   - sets the language, procedure block setting, codemode, privacy, and declared public variables for the method
-   - sets the return type of the method
-   - creates a symbol for the class and each method, adding private symbols to their corresponding Scope in the scope tree and public symbols to the global_semantic_model.defs field.
+Goal: provide editor-independent ObjectScript semantics (VS Code, Zed, Neovim, etc.) without requiring a server connection.
 
-once the initial build finishes, the class struct and public methods are added to the global semantic model, while private methods are added to the local semantic model. Additionally, 
-symbols are created for each of these, with the private ones being added to the local semantic models and the public ones added to global semantic model.
+## Current Features
 
-2. The Second Iteration Build: 
-   - finds the direct inherited classes (those specified; indirect inherited classes would be classes that your inherited class inherits themselves)
-   - finds what class keywords are inherited for a given class
-   - builds the override index, which tracks the following: 
-     - effective_public_methods - for a given class, what methods are available (this includes inherited methods).  
-     - overrides - for a subclass, tracks which methods it overwrote (and which superclass).  
-     - overridden_by - for a superclass, tracks which subclasses overwrote which methods.  
-     - method_owner - for a method, tracks the class that is the original owner of the method.
-   - builds variables and method arguments, keeping track of return type (for method args), and the var type (what is the variable actually being set to).
-   - handles building symbols and global symbols for variables (private vs public), and stores the symbol in the workspace (project state) if public and in the corresponding scope tree if private.
+- Workspace indexing for `.cls` (with `.mac` / `.inc` parsing scaffolded)
+- Go-to-definition for ObjectScript variables with ProcedureBlock-aware private/public resolution
+- Go-to-implementation for inherited/overridden methods
+- Inheritance modeling and override index build
+- Class dependency tracking:
+  - class dependencies (`Extends`, `Import`)
+  - method-call dependencies (`##class`, `$CLASSMETHOD`, `$METHOD`, dot/self call filtering)
+  - variable dependencies (cross-class public variable refs)
+  - oref dependencies (method calls through `%New()`-derived object refs)
+  - SQL dependencies (query/embedded SQL + SQL Gateway references)
+- Custom LSP request: `objectscript/dependencies`
 
+## Architecture Summary
 
-### TODO
-1. Strict mode (not yet done): 
-    - need to declare vars with dim (look up how they did that with intersystems studio 
-    - can give a warning for types that aren't expected
-3. AI assistant
-5. properties, parameters, relationships, foreignkey, query, index, xdata, trigger, projection, storage 
+- Two-phase semantic build:
+  - initial class/method parse and symbol creation
+  - inheritance, variables, method-call/oref extraction, dependency tracker rebuild
+- Public symbols are stored in `GlobalSemanticModel`
+- Private symbols are tracked per class via `LocalSemanticModel` + `ScopeTree`
+- Dependency data is stored per class in `ClassDependencyTracker`
+
+For full architecture docs, see:
+- [docs/arc42.md](docs/arc42.md)
+- [docs/c4.md](docs/c4.md)
+- [docs/design-doc.md](docs/design-doc.md)
+- [test-plan.md](test-plan.md)
+
+## Custom Request: `objectscript/dependencies`
+
+Registered in `src/main.rs` and handled in `src/server.rs`.
+
+Request params:
+- `uri: Url` (required)
+- `className: string` (optional)
+
+Behavior:
+- If `className` is provided, returns dependencies for that class.
+- If omitted, the server tries to infer class from the `uri` document.
+- If no class can be inferred, returns all class dependency trackers in the workspace.
+
+Response per class includes:
+- `classDependencies`
+- `methodDependencies`
+- `variableDependencies`
+- `orefDependencies`
+- `sqlDependencies`
+
+## Build and Test
+
+```bash
+cargo build
+cargo test
+```
+
+Current grammar baseline:
+- `tree-sitter-objectscript = 1.3.6`
+
+## Roadmap
+
+- Diagnostics / references publication
+- LSP contract tests for `objectscript/dependencies`
+- More lifecycle/incremental edit coverage
+- Expanded semantic support (properties/parameters/queries/triggers/storage)
+- Formatting support
