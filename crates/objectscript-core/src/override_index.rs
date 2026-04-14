@@ -32,7 +32,7 @@ impl OverrideIndex {
     ///
     /// Clones all internal maps (`effective_public_methods`, `overrides`, `overridden_by`).
     /// Note: this duplicates `Clone` behavior; consider deriving `Clone` on `OverrideIndex` instead.
-    pub(crate) fn clone(&self) -> OverrideIndex {
+    pub fn clone(&self) -> OverrideIndex {
         Self {
             effective_public_methods: self.effective_public_methods.clone(),
             overrides: self.overrides.clone(),

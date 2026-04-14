@@ -79,7 +79,7 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
                               ▼                        ▼
                     ┌─────────────────┐     ┌─────────────────┐
                     │ Source Files    │     │ Tree-sitter     │
-                    │ (.cls,.mac,.inc)│     │ Parsing         │
+                    │ (.cls,.inc)     │     │ Parsing         │
                     └─────────────────┘     └─────────────────┘
 ```
 
@@ -167,7 +167,7 @@ GlobalSemanticModel
 2. LSP creates `ProjectState` for each workspace
 3. Editor sends `initialized`
 4. LSP spawns background task to index each workspace
-5. For each `.cls`/`.mac`/`.inc` file:
+5. For each `.cls`/`.inc` file:
    - Parse with Tree-sitter
    - Extract class/method/variable definitions
    - Add to ProjectData
@@ -360,7 +360,7 @@ Quality
 
 | Item | Description | Priority |
 |------|-------------|----------|
-| TD-1 | `.mac`/`.inc` files have placeholder support | High |
+| TD-1 | `.inc` support is still partial and `.mac` support is currently disabled | High |
 | TD-2 | Properties, parameters not implemented | Medium |
 | TD-3 | No diagnostic publishing yet | Medium |
 | TD-4 | Limited error recovery in semantic building | Low |
@@ -384,7 +384,7 @@ Quality
 
 ## Assumptions
 
-1. `.cls` files are the primary focus; `.mac`/`.inc` support is secondary
+1. `.cls` files are the primary focus; `.inc` support is secondary and `.mac` support is disabled
 2. Single workspace per project (no multi-root workspace support yet)
 3. All files are UTF-8 encoded
 4. Editor sends incremental text changes (not full file on each edit)

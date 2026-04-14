@@ -1,5 +1,5 @@
+use crate::parse_structures::{ClassId, PublicMethodRef};
 use tree_sitter::Range;
-use crate::parse_structures::{PublicMethodRef, ClassId};
 
 // stores all the external dependencies for a given ObjectScript class.
 #[derive(Clone, Debug, Eq, PartialEq)]

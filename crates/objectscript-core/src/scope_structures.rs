@@ -28,6 +28,8 @@ pub struct VariableGlobalSymbol {
     pub url: Url,
     /// Source range of the variable definition.
     pub location: Range,
+    /// Names of other variables referenced by this definition.
+    pub var_dependencies: Vec<String>,
 }
 
 /// A method definition symbol for a public method.

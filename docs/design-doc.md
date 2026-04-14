@@ -66,7 +66,7 @@ Build a Rust-based Language Server implementing LSP over stdio, using Tree-sitte
 │                                     │  │LocalSemanticModel │   │  │
 │  ┌─────────────────────────────┐   │  │  OverrideIndex    │   │  │
 │  │  Tree-sitter Parsers        │   │  │  ScopeTree        │   │  │
-│  │  (.cls, .mac, .inc)         │   │  └──────────────────┘   │  │
+│  │  (.cls, .inc)               │   │  └──────────────────┘   │  │
 │  └─────────────────────────────┘   └─────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -341,7 +341,8 @@ Response shape:
 
 - [ ] Properties and parameters
 - [ ] Diagnostics (undefined variables)
-- [ ] .mac and .inc file support
+- [ ] Improve `.inc` file support completeness
+- [ ] Re-enable `.mac` file support when grammar support is ready
 - [ ] Formatting
 
 ---

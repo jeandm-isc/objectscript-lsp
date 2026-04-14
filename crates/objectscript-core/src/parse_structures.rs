@@ -1,7 +1,7 @@
+use crate::dependency_tracker::MethodCallSite;
 use std::collections::HashMap;
 use std::hash::Hash;
 use tree_sitter::Range;
-use crate::dependency_tracker::MethodCallSite;
 
 /// Stores the Index into `GlobalSemanticModel::classes`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]

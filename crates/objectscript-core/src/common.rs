@@ -1,3 +1,4 @@
+use crate::dependency_tracker::MethodCallSite;
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
     ClassId, CodeMode, Language, ReturnType, UnresolvedCallSite, VarType,
@@ -9,7 +10,6 @@ use std::collections::HashMap;
 use std::ops::Range as CoreRange;
 use tower_lsp::lsp_types::{Position, Range as LspRange, Url};
 use tree_sitter::{Node, Point, Range as TsRange, Range, Tree};
-use crate::dependency_tracker::MethodCallSite;
 
 pub fn print_statements_exit_method_overrides_fn(
     method_name: &str,
@@ -370,6 +370,41 @@ pub fn get_string_at_byte_range(content: &str, range: CoreRange<usize>) -> Optio
     Some(s.to_string())
 }
 
+/// Removes the bytes in `content[start_byte..end_byte]`.
+///
+/// Returns an error when the range is reversed, out of bounds, or does not land on UTF-8
+/// character boundaries.
+pub fn clear_string_at_byte_range(
+    content: &mut String,
+    start_byte: usize,
+    end_byte: usize,
+) -> Result<(), String> {
+    if start_byte > end_byte {
+        return Err(format!(
+            "start_byte ({start_byte}) cannot be greater than end_byte ({end_byte})"
+        ));
+    }
+    if end_byte > content.len() {
+        return Err(format!(
+            "end_byte ({end_byte}) is out of bounds for content len {}",
+            content.len()
+        ));
+    }
+    if !content.is_char_boundary(start_byte) {
+        return Err(format!(
+            "start_byte ({start_byte}) does not align to a UTF-8 character boundary"
+        ));
+    }
+    if !content.is_char_boundary(end_byte) {
+        return Err(format!(
+            "end_byte ({end_byte}) does not align to a UTF-8 character boundary"
+        ));
+    }
+
+    content.replace_range(start_byte..end_byte, "");
+    Ok(())
+}
+
 /// Infers a `VarType` from the first child of an `expr_atom`-like node.
 ///
 /// Matches common literal/identifier forms and extracts names from `content` using the node’s
@@ -427,6 +462,18 @@ pub fn get_expr_atom_var_type(node: Node, content: &str) -> Option<VarType> {
             // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
             Some(VarType::SuperclassMethodCall)
         }
+        "system_defined_function" => {
+            let has_dynamic_method_child = get_node_children(node)
+                .into_iter()
+                .any(|child| matches!(child.kind(), "dollar_method" | "dollar_classmethod"));
+            if has_dynamic_method_child {
+                Some(VarType::ClassMethodCall)
+            } else {
+                eprintln!("Unimplemented: {:?}", node.kind());
+                generic_exit_statements("get_expr_atom_var_type", "get_expr_atom_var_type");
+                None
+            }
+        }
         "gvn" => {
             let var_name = content[node.byte_range()].to_string();
             // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
@@ -453,7 +500,7 @@ pub fn get_expr_atom_var_type(node: Node, content: &str) -> Option<VarType> {
         }
         _ => {
             // TODO: macro, ssvn, sql_field_reference
-            println!("Unimplemented: {:?}", node.kind());
+            eprintln!("Unimplemented: {:?}", node.kind());
             generic_exit_statements("get_expr_atom_var_type", "get_expr_atom_var_type");
             None
         }
@@ -477,7 +524,7 @@ pub fn find_return_type(typename: String) -> Option<ReturnType> {
         "%numeric" | "%time" => Some(ReturnType::Number),
         "%status" => Some(ReturnType::Status),
         _ => {
-            println!("Unimplemented typename: {:?}", typename);
+            eprintln!("Unimplemented typename: {:?}", typename);
             Some(ReturnType::Other(typename))
         }
     };
@@ -598,7 +645,7 @@ pub fn find_var_type_from_expression(node: Node, content: &str) -> Vec<VarType> 
 /// child `"type"` values. Returns the matched type string or `""` if not found/parsable.
 pub fn get_keyword(keyword_type: &str, filter: &str) -> String {
     // start_of_function("COMMON (no struct)", "get_keyword");
-    let json = tree_sitter_objectscript::OBJECTSCRIPT_NODE_TYPES; // &'static str
+    let json = tree_sitter_objectscript::NODE_TYPES; // &'static str
 
     let v: Value = match serde_json::from_str(json) {
         Ok(v) => v,
@@ -856,6 +903,85 @@ pub fn get_class_and_method_name_from_class_method_call(
     Some((class_name, method_name))
 }
 
+fn normalize_dynamic_call_atom(raw: String) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].replace("\"\"", "\"")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn method_arg_ranges(node: Node) -> Vec<Range> {
+    get_node_children(node)
+        .into_iter()
+        .filter(|child| child.kind() == "method_arg")
+        .map(|child| child.range())
+        .collect()
+}
+
+/// Extracts `(class_or_receiver, method_name)` from `$METHOD(...)` / `$CLASSMETHOD(...)`.
+///
+/// In tree-sitter-objectscript `1.7.7` UDL, dynamic method functions are surfaced as
+/// `dollar_method` with `method_arg` children instead of the older `class_name` / `method_name`
+/// child layout. We support that updated shape first, then fall back to older layouts to remain
+/// compatible with earlier grammar versions.
+fn get_class_and_method_name_from_dynamic_method_call(
+    node: Node,
+    content: &str,
+) -> Option<(String, String)> {
+    match node.kind() {
+        "dollar_method" | "dollar_classmethod" => {}
+        _ => return None,
+    }
+
+    let children = get_node_children(node);
+    let method_args: Vec<Node> = children
+        .iter()
+        .copied()
+        .filter(|child| child.kind() == "method_arg")
+        .collect();
+    if method_args.len() >= 2 {
+        let class_or_receiver = get_string_at_byte_range(content, method_args[0].byte_range())
+            .map(normalize_dynamic_call_atom)?;
+        let method_name = get_string_at_byte_range(content, method_args[1].byte_range())
+            .map(normalize_dynamic_call_atom)?;
+        return Some((class_or_receiver, method_name));
+    }
+
+    if let (Some(class_name_node), Some(method_name_node)) = (
+        children
+            .iter()
+            .find(|child| child.kind() == "class_name")
+            .copied(),
+        children
+            .iter()
+            .find(|child| child.kind() == "method_name")
+            .copied(),
+    ) {
+        let class_name = get_string_at_byte_range(content, class_name_node.byte_range())
+            .map(normalize_dynamic_call_atom)?;
+        let method_name = get_string_at_byte_range(content, method_name_node.byte_range())
+            .map(normalize_dynamic_call_atom)?;
+        return Some((class_name, method_name));
+    }
+
+    let class_like_nodes: Vec<Node> = children
+        .iter()
+        .copied()
+        .filter(|child| child.kind() == "class_name")
+        .collect();
+    if class_like_nodes.len() >= 2 {
+        let class_name = get_string_at_byte_range(content, class_like_nodes[0].byte_range())
+            .map(normalize_dynamic_call_atom)?;
+        let method_name = get_string_at_byte_range(content, class_like_nodes[1].byte_range())
+            .map(normalize_dynamic_call_atom)?;
+        return Some((class_name, method_name));
+    }
+
+    None
+}
+
 /// Walks an expression subtree and collects all `class_method_call` occurrences.
 ///
 /// Returns:
@@ -865,23 +991,44 @@ pub fn find_class_method_calls_in_expression(
     node: Node,
     content: &str,
 ) -> (bool, Vec<(String, String)>) {
-    start_of_function("COMMON (no struct)", "find_class_method_calls_in_expression");
+    start_of_function(
+        "COMMON (no struct)",
+        "find_class_method_calls_in_expression",
+    );
 
     fn walk(node: Node, content: &str, found_new: &mut bool, calls: &mut Vec<(String, String)>) {
-        if node.kind() == "class_method_call" {
-            if let Some((class_name, method_name)) =
-                get_class_and_method_name_from_class_method_call(node, content)
-            {
-                if method_name.eq_ignore_ascii_case("%new") {
-                    *found_new = true;
+        match node.kind() {
+            "class_method_call" => {
+                if let Some((class_name, method_name)) =
+                    get_class_and_method_name_from_class_method_call(node, content)
+                {
+                    if method_name.eq_ignore_ascii_case("%new") {
+                        *found_new = true;
+                    }
+                    calls.push((class_name, method_name));
+                } else {
+                    eprintln!(
+                        "Warning: failed to parse class/method names from class_method_call node {:?}",
+                        node
+                    );
                 }
-                calls.push((class_name, method_name));
-            } else {
-                eprintln!(
-                    "Warning: failed to parse class/method names from class_method_call node {:?}",
-                    node
-                );
             }
+            "dollar_method" | "dollar_classmethod" => {
+                if let Some((class_name, method_name)) =
+                    get_class_and_method_name_from_dynamic_method_call(node, content)
+                {
+                    if method_name.eq_ignore_ascii_case("%new") {
+                        *found_new = true;
+                    }
+                    calls.push((class_name, method_name));
+                } else {
+                    eprintln!(
+                        "Warning: failed to parse class/method names from dynamic method call node {:?}",
+                        node
+                    );
+                }
+            }
+            _ => {}
         }
 
         let mut cursor = node.walk();
@@ -894,7 +1041,10 @@ pub fn find_class_method_calls_in_expression(
     let mut calls = Vec::new();
     walk(node, content, &mut found_new, &mut calls);
 
-    successful_exit("COMMON (no struct)", "find_class_method_calls_in_expression");
+    successful_exit(
+        "COMMON (no struct)",
+        "find_class_method_calls_in_expression",
+    );
     (found_new, calls)
 }
 
@@ -914,15 +1064,6 @@ pub fn build_method_calls(
     content: &str,
 ) -> Vec<UnresolvedCallSite> {
     start_of_function("No struct", "build_method_calls");
-    fn normalize_dynamic_call_atom(raw: String) -> String {
-        let trimmed = raw.trim();
-        if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-            trimmed[1..trimmed.len() - 1].replace("\"\"", "\"")
-        } else {
-            trimmed.to_string()
-        }
-    }
-
     fn walk(node: Node, current_class: &str, content: &str, out: &mut Vec<UnresolvedCallSite>) {
         match node.kind() {
             "class_method_call" => {
@@ -939,12 +1080,7 @@ pub fn build_method_calls(
                 let arg_ranges: Vec<Range> = get_node_children(node)
                     .into_iter()
                     .find(|n| n.kind() == "method_args")
-                    .map(|args_node| {
-                        get_node_children(args_node)
-                            .into_iter()
-                            .map(|a| a.range())
-                            .collect()
-                    })
+                    .map(method_arg_ranges)
                     .unwrap_or_else(Vec::new);
 
                 out.push(UnresolvedCallSite {
@@ -1004,12 +1140,7 @@ pub fn build_method_calls(
                 };
                 let arg_ranges: Vec<Range> = oref_method
                     .named_child(1)
-                    .map(|args_node| {
-                        get_node_children(args_node)
-                            .into_iter()
-                            .map(|a| a.range())
-                            .collect()
-                    })
+                    .map(method_arg_ranges)
                     .unwrap_or_else(Vec::new);
 
                 out.push(UnresolvedCallSite {
@@ -1019,61 +1150,16 @@ pub fn build_method_calls(
                     arg_ranges,
                 });
             }
-            "dollar_classmethod" => {
-                let children = get_node_children(node);
-                let class_name_node = children.iter().find(|child| child.kind() == "class_name");
-                let method_name_node = children.iter().find(|child| child.kind() == "method_name");
-
-                if let (Some(class_name_node), Some(method_name_node)) =
-                    (class_name_node, method_name_node)
+            "dollar_classmethod" | "dollar_method" => {
+                if let Some((callee_class, callee_method)) =
+                    get_class_and_method_name_from_dynamic_method_call(node, content)
                 {
-                    let class_name = get_string_at_byte_range(content, class_name_node.byte_range())
-                        .map(normalize_dynamic_call_atom);
-                    let method_name =
-                        get_string_at_byte_range(content, method_name_node.byte_range())
-                            .map(normalize_dynamic_call_atom);
-                    if let (Some(callee_class), Some(callee_method)) = (class_name, method_name) {
-                        let arg_ranges: Vec<Range> = children
-                            .iter()
-                            .filter(|child| child.kind() == "method_arg")
-                            .map(|child| child.range())
-                            .collect();
-                        out.push(UnresolvedCallSite {
-                            callee_class,
-                            callee_method,
-                            call_range: node.range(),
-                            arg_ranges,
-                        });
-                    }
-                }
-            }
-            "dollar_method" => {
-                let children = get_node_children(node);
-                let method_like_nodes: Vec<Node> = children
-                    .iter()
-                    .copied()
-                    .filter(|child| child.kind() == "class_name")
-                    .collect();
-                if method_like_nodes.len() >= 2 {
-                    let class_name =
-                        get_string_at_byte_range(content, method_like_nodes[0].byte_range())
-                            .map(normalize_dynamic_call_atom);
-                    let method_name =
-                        get_string_at_byte_range(content, method_like_nodes[1].byte_range())
-                            .map(normalize_dynamic_call_atom);
-                    if let (Some(callee_class), Some(callee_method)) = (class_name, method_name) {
-                        let arg_ranges: Vec<Range> = children
-                            .iter()
-                            .filter(|child| child.kind() == "method_arg")
-                            .map(|child| child.range())
-                            .collect();
-                        out.push(UnresolvedCallSite {
-                            callee_class,
-                            callee_method,
-                            call_range: node.range(),
-                            arg_ranges,
-                        });
-                    }
+                    out.push(UnresolvedCallSite {
+                        callee_class,
+                        callee_method,
+                        call_range: node.range(),
+                        arg_ranges: method_arg_ranges(node),
+                    });
                 }
             }
             _ => {}
@@ -1099,7 +1185,7 @@ pub fn build_method_calls(
 /// - optional CodeMode (defaults to `Code`)
 /// - `is_public` (defaults to `true` unless `Private` is present)
 /// - list of declared public variables (from PublicList)
-pub(crate) fn handle_method_keywords(
+pub fn handle_method_keywords(
     node: Node,
     content: &str,
 ) -> Option<(
@@ -1144,8 +1230,7 @@ pub(crate) fn handle_method_keywords(
             }
             if keyword.named_child_count() == 0 {
                 is_procedure_block = Some(true);
-            }
-             else {
+            } else {
                 let Some(rhs) = keyword.named_child(0) else {
                     eprintln!(
                         "Warning: failed to get rhs (index 0) of keyword node {:?}",
@@ -1154,9 +1239,7 @@ pub(crate) fn handle_method_keywords(
                     generic_skipping_statements("handle_method_keywords", "Node", "Node");
                     continue;
                 };
-                let Some(keyword_rhs) =
-                    get_string_at_byte_range(content, rhs.byte_range())
-                else {
+                let Some(keyword_rhs) = get_string_at_byte_range(content, rhs.byte_range()) else {
                     eprintln!(
                         "Warning: failed to string content from content: {:?} of rhs of keyword",
                         content
@@ -1304,16 +1387,47 @@ pub fn generic_exit_statements(struct_name: &str, function_name: &str) {
     eprintln!();
 }
 
-pub(crate) fn generic_skipping_statements(
-    function_name: &str,
-    struct_name: &str,
-    struct_type: &str,
-) {
+pub fn generic_skipping_statements(function_name: &str, struct_name: &str, struct_type: &str) {
     eprintln!(
         "Skipping applying the logic from {function_name} to {struct_type} named {struct_name}"
     );
     eprintln!("------------------------");
     eprintln!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clear_string_at_byte_range;
+
+    #[test]
+    fn clear_singular_dot() {
+        let mut text = String::from(". . w hi");
+        clear_string_at_byte_range(&mut text, 0, 1).expect("range should be valid");
+        assert_eq!(text, " . w hi");
+    }
+
+    #[test]
+    fn clear_string_at_byte_range_removes_requested_bytes() {
+        let mut text = String::from("abcdef");
+        clear_string_at_byte_range(&mut text, 1, 4).expect("range should be valid");
+        assert_eq!(text, "aef");
+    }
+
+    #[test]
+    fn clear_string_at_byte_range_allows_empty_ranges() {
+        let mut text = String::from("abcdef");
+        clear_string_at_byte_range(&mut text, 3, 3).expect("empty range should be valid");
+        assert_eq!(text, "abcdef");
+    }
+
+    #[test]
+    fn clear_string_at_byte_range_rejects_non_boundary_bytes() {
+        let mut text = String::from("aéz");
+        let err = clear_string_at_byte_range(&mut text, 1, 2)
+            .expect_err("range should fail on UTF-8 boundary check");
+        assert!(err.contains("UTF-8 character boundary"));
+        assert_eq!(text, "aéz");
+    }
 }
 
 /// Resolve a list of `UnresolvedCallSite`s into concrete `MethodCallSite`s.

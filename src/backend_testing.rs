@@ -1,13 +1,14 @@
-use crate::common::get_class_name_from_root;
-use crate::parse_structures::FileType;
-use crate::workspace::ProjectState;
+use objectscript_core::common::get_class_name_from_root;
+use objectscript_core::parse_structures::FileType;
+use objectscript_core::workspace::ProjectState;
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tower_lsp::lsp_types::Url;
 use tree_sitter::Parser;
-use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT, LANGUAGE_OBJECTSCRIPT_CORE};
+use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 use walkdir::WalkDir;
 
 #[derive(Debug)]
@@ -75,19 +76,19 @@ impl BackendTester {
         let handle = tokio::task::spawn_blocking(move || {
             let mut cls_parser = Parser::new();
             if cls_parser
-                .set_language(&LANGUAGE_OBJECTSCRIPT.into())
+                .set_language(&LANGUAGE_OBJECTSCRIPT_UDL.into())
                 .is_err()
             {
-                eprintln!("Failed to load ObjectScript grammar");
+                eprintln!("Failed to load ObjectScript UDL grammar");
                 return;
             }
 
             let mut routine_parser = Parser::new();
             if routine_parser
-                .set_language(&LANGUAGE_OBJECTSCRIPT_CORE.into())
+                .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
                 .is_err()
             {
-                eprintln!("Failed to load ObjectScript Core grammar");
+                eprintln!("Failed to load ObjectScript routine grammar");
                 return;
             }
             let mut documents_already_existing = Vec::new();
@@ -98,10 +99,9 @@ impl BackendTester {
                     continue;
                 };
 
-                let (filetype, use_core) = match ext {
+                let (filetype, use_routine) = match ext {
                     "cls" => (FileType::Cls, false),
                     "inc" => (FileType::Inc, true),
-                    "mac" => (FileType::Mac, true),
                     _ => continue,
                 };
 
@@ -115,7 +115,7 @@ impl BackendTester {
                     Err(_) => continue,
                 };
 
-                let tree = if use_core {
+                let tree = if use_routine {
                     match routine_parser.parse(&code, None) {
                         Some(t) => t,
                         None => {
@@ -133,7 +133,7 @@ impl BackendTester {
                     }
                 };
 
-                // Only compute class_name for cls files; mac/inc don't have a class name.
+                // Only compute class_name for cls files; inc files don't have a class name.
                 let class_name = if filetype == FileType::Cls {
                     get_class_name_from_root(code.as_str(), tree.root_node())
                 } else {

@@ -1,10 +1,10 @@
-use crate::common::{
+use objectscript_core::common::{
     generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
     start_of_function, successful_exit,
 };
-use crate::dependency_tracker::ClassDependencyTracker;
-use crate::parse_structures::FileType;
-use crate::workspace::ProjectState;
+use objectscript_core::dependency_tracker::ClassDependencyTracker;
+use objectscript_core::parse_structures::FileType;
+use objectscript_core::workspace::ProjectState;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,7 +14,8 @@ use tower_lsp::jsonrpc::{Error, ErrorCode, Result};
 use tower_lsp::lsp_types::{MessageType, Url};
 use tower_lsp::Client;
 use tree_sitter::Parser;
-use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT, LANGUAGE_OBJECTSCRIPT_CORE};
+use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 use walkdir::WalkDir;
 
 pub struct BackendWrapper(pub(crate) Arc<Backend>);
@@ -210,7 +211,7 @@ impl Backend {
         // successful_exit("Backend", "handle_did_open");
     }
 
-    /// Index all `.cls`, `.mac`, and `.inc` files under the workspace root containing `uri`.
+    /// Index all `.cls` and `.inc` files under the workspace root containing `uri`.
     ///
     /// This runs filesystem walking and parsing on Tokio's blocking thread pool. Each file is read,
     /// parsed with the appropriate Tree-sitter grammar, and inserted into the project's document
@@ -237,20 +238,20 @@ impl Backend {
         let handle = tokio::task::spawn_blocking(move || {
             let mut cls_parser = Parser::new();
             if cls_parser
-                .set_language(&LANGUAGE_OBJECTSCRIPT.into())
+                .set_language(&LANGUAGE_OBJECTSCRIPT_UDL.into())
                 .is_err()
             {
-                eprintln!("Failed to load ObjectScript grammar");
+                eprintln!("Failed to load ObjectScript UDL grammar");
                 generic_exit_statements("Backend", "index_workspace");
                 return;
             }
 
             let mut routine_parser = Parser::new();
             if routine_parser
-                .set_language(&LANGUAGE_OBJECTSCRIPT_CORE.into())
+                .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
                 .is_err()
             {
-                eprintln!("Failed to load ObjectScript Core grammar");
+                eprintln!("Failed to load ObjectScript routine grammar");
                 generic_exit_statements("Backend", "index_workspace");
                 return;
             }
@@ -263,10 +264,9 @@ impl Backend {
                     continue;
                 };
 
-                let (filetype, use_core) = match ext {
+                let (filetype, use_routine) = match ext {
                     "cls" => (FileType::Cls, false),
                     "inc" => (FileType::Inc, true),
-                    "mac" => (FileType::Mac, true),
                     _ => continue,
                 };
 
@@ -308,7 +308,7 @@ impl Backend {
                     }
                 };
 
-                let tree = if use_core {
+                let tree = if use_routine {
                     match routine_parser.parse(&code, None) {
                         Some(t) => t,
                         None => {
@@ -336,7 +336,7 @@ impl Backend {
                     }
                 };
 
-                // Only compute class_name for cls files; mac/inc don't have a class name.
+                // Only compute class_name for cls files; inc files don't have a class name.
                 let class_name = if filetype == FileType::Cls {
                     get_class_name_from_root(code.as_str(), tree.root_node())
                 } else {

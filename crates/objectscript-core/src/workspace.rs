@@ -1,17 +1,18 @@
 use crate::common::{
     build_method_calls, build_method_calls_from_unresolved, find_class_definition,
     generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
-    get_node_children,
-    get_string_at_byte_range, initial_build_scope_tree, print_statements_exit_method_overrides_fn,
-    start_of_function, successful_exit,
+    get_node_children, get_string_at_byte_range, initial_build_scope_tree,
+    print_statements_exit_method_overrides_fn, start_of_function, successful_exit,
 };
 use crate::config::Config;
+use crate::dependency_tracker::{ClassDependencyRef, ClassDependencyTracker, MethodCallSite};
 use crate::document::Document;
 use crate::global_semantic::GlobalSemanticModel;
+use crate::local_semantic::LocalSemanticModel;
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
-    Class, ClassId, FileType, Language, LocalSemanticModelId, Oref, VarType, Variable,
-    PrivateMethodId, PublicMethodId, PublicMethodRef,
+    Class, ClassId, FileType, Language, LocalSemanticModelId, Oref, PrivateMethodId,
+    PublicMethodId, PublicMethodRef, VarType, Variable,
 };
 use crate::scope_structures::{
     ClassGlobalSymbolId, MethodGlobalSymbol, MethodGlobalSymbolId, VariableGlobalSymbolId,
@@ -23,13 +24,12 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use tower_lsp::lsp_types::Url;
 use tree_sitter::{Node, Parser, Point, Range, Tree};
-use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT, LANGUAGE_OBJECTSCRIPT_CORE};
-use crate::dependency_tracker::{ClassDependencyRef, ClassDependencyTracker, MethodCallSite};
-use crate::local_semantic::LocalSemanticModel;
+use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 
 pub struct WorkspaceParsers {
-    pub(crate) routine: Mutex<Parser>,
-    pub(crate) cls: Mutex<Parser>,
+    pub routine: Mutex<Parser>,
+    pub cls: Mutex<Parser>,
 }
 
 impl Debug for WorkspaceParsers {
@@ -39,22 +39,22 @@ impl Debug for WorkspaceParsers {
 }
 
 impl WorkspaceParsers {
-    /// Construct a `WorkspaceParsers` with both ObjectScript grammars initialized.
+    /// Construct a `WorkspaceParsers` with ObjectScript grammars initialized.
     ///
-    /// - `cls` uses the full class grammar (`LANGUAGE_OBJECTSCRIPT`)
-    /// - `routine` uses the core/routine grammar (`LANGUAGE_OBJECTSCRIPT_CORE`)
+    /// - `cls` uses `LANGUAGE_OBJECTSCRIPT_UDL`
+    /// - `routine` uses `LANGUAGE_OBJECTSCRIPT_ROUTINE`
     ///
     /// Panics if either grammar fails to load (intended to fail-fast during startup).
     pub fn new() -> Self {
         let mut cls_parser = Parser::new();
         cls_parser
-            .set_language(&LANGUAGE_OBJECTSCRIPT.into())
-            .expect("Error loading ObjectScript grammar");
+            .set_language(&LANGUAGE_OBJECTSCRIPT_UDL.into())
+            .expect("Error loading ObjectScript UDL grammar");
 
         let mut routine_parser = Parser::new();
         routine_parser
-            .set_language(&LANGUAGE_OBJECTSCRIPT_CORE.into())
-            .expect("Error loading Core ObjectScript grammar");
+            .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
+            .expect("Error loading ObjectScript routine grammar");
 
         Self {
             routine: Mutex::new(routine_parser),
@@ -72,25 +72,25 @@ impl WorkspaceParsers {
 #[derive(Debug)]
 pub struct ProjectData {
     /// Stores the User Settings for this Workspace.
-    pub(crate) config: Config,
+    pub config: Config,
     /// Maps Url -> Document for each `.cls`, `.mac`, and `.inc` document in this Workspace.
-    pub(crate) documents: HashMap<Url, Document>,
+    pub documents: HashMap<Url, Document>,
     /// Stores all semantic information for this Workspace.
-    pub(crate) global_semantic_model: GlobalSemanticModel,
+    pub global_semantic_model: GlobalSemanticModel,
     /// Maps class name -> ClassId(index) for each class in this workspace.
-    pub(crate) classes: HashMap<String, ClassId>,
+    pub classes: HashMap<String, ClassId>,
     /// Maps Oref Name -> another hashmap which maps Class name -> a list of VariableGlobalSymbolId for that oref (as oref definitions are all variable definitions as well).
-    pub(crate) pub_oref_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
+    pub pub_oref_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
     /// Maps class name -> ClassGlobalSymbolId(Index) for each class in this workspace.
-    pub(crate) class_defs: HashMap<String, ClassGlobalSymbolId>,
+    pub class_defs: HashMap<String, ClassGlobalSymbolId>,
     /// Maps Class Name -> another hashmap which maps Method Name -> MethodGlobalSymbolId for all public methods
-    pub(crate) pub_method_defs: HashMap<String, HashMap<String, MethodGlobalSymbolId>>,
+    pub pub_method_defs: HashMap<String, HashMap<String, MethodGlobalSymbolId>>,
     /// Maps Var Name -> another hashmap which maps Class name -> a list of VariableGlobalSymbolId for that variable.
-    pub(crate) pub_var_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
+    pub pub_var_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
     /// Holds the OverrideIndex for the workspace.
-    pub(crate) override_index: OverrideIndex,
+    pub override_index: OverrideIndex,
     /// Stores resolved dependency summaries keyed by class id.
-    pub(crate) dependency_trackers: HashMap<ClassId, ClassDependencyTracker>,
+    pub dependency_trackers: HashMap<ClassId, ClassDependencyTracker>,
 }
 
 /// Concurrency wrapper for a workspace’s state and parsers.
@@ -101,11 +101,11 @@ pub struct ProjectData {
 #[derive(Debug)]
 pub struct ProjectState {
     /// Workspace root path (set once during initialize()).
-    pub(crate) project_root_path: OnceLock<Option<PathBuf>>,
+    pub project_root_path: OnceLock<Option<PathBuf>>,
     /// Lock-protected workspace data (documents, semantics, symbols, indexes).
-    pub(crate) data: RwLock<ProjectData>,
+    pub data: RwLock<ProjectData>,
     /// Reusable parsers for `.cls` and routine files.
-    pub(crate) parsers: WorkspaceParsers,
+    pub parsers: WorkspaceParsers,
 }
 
 impl ProjectData {
@@ -366,7 +366,7 @@ impl ProjectData {
 
         let Some(node) = tree
             .root_node()
-            .named_child(tree.root_node().named_child_count() - 1)
+            .named_child(tree.root_node().named_child_count().saturating_sub(1) as u32)
         else {
             eprintln!(
                 "Failed to get class definition node from tree for content {:?}",
@@ -877,7 +877,7 @@ impl ProjectData {
                         );
                         continue;
                     }
- 
+
                     if var_is_public {
                         let var_id = self.global_semantic_model.new_variable(variable, &class_id);
 
@@ -1362,7 +1362,10 @@ impl ProjectData {
                     // Treat as cross-class when the name resolves to at least one class other than
                     // the current class in the public variable index.
                     if let Some(defs_by_class) = pub_var_defs.get(var_name) {
-                        if defs_by_class.keys().any(|class_name| class_name != current_class_name) {
+                        if defs_by_class
+                            .keys()
+                            .any(|class_name| class_name != current_class_name)
+                        {
                             out.insert(var_name.clone());
                         }
                     }
@@ -1464,14 +1467,19 @@ impl ProjectData {
             if tokens.is_empty() {
                 return;
             }
-            let upper_tokens: Vec<String> =
-                tokens.iter().map(|token| token.to_ascii_uppercase()).collect();
+            let upper_tokens: Vec<String> = tokens
+                .iter()
+                .map(|token| token.to_ascii_uppercase())
+                .collect();
 
             for i in 0..upper_tokens.len() {
                 let current = upper_tokens[i].as_str();
                 match current {
                     "FROM" | "JOIN" | "UPDATE" => {
-                        if let Some(next) = tokens.get(i + 1).and_then(|token| sanitize_sql_identifier(token)) {
+                        if let Some(next) = tokens
+                            .get(i + 1)
+                            .and_then(|token| sanitize_sql_identifier(token))
+                        {
                             push_sql_dep(out, "sql_table_ref", next);
                         }
                     }
@@ -1479,7 +1487,10 @@ impl ProjectData {
                         if i > 0 {
                             let prev = upper_tokens[i - 1].as_str();
                             if matches!(prev, "INSERT" | "MERGE") {
-                                if let Some(next) = tokens.get(i + 1).and_then(|token| sanitize_sql_identifier(token)) {
+                                if let Some(next) = tokens
+                                    .get(i + 1)
+                                    .and_then(|token| sanitize_sql_identifier(token))
+                                {
                                     push_sql_dep(out, "sql_table_ref", next);
                                 }
                             }
@@ -1487,7 +1498,10 @@ impl ProjectData {
                     }
                     "DELETE" => {
                         if upper_tokens.get(i + 1).map(|s| s.as_str()) == Some("FROM") {
-                            if let Some(next) = tokens.get(i + 2).and_then(|token| sanitize_sql_identifier(token)) {
+                            if let Some(next) = tokens
+                                .get(i + 2)
+                                .and_then(|token| sanitize_sql_identifier(token))
+                            {
                                 push_sql_dep(out, "sql_table_ref", next);
                             }
                         }
@@ -1496,16 +1510,18 @@ impl ProjectData {
                         if upper_tokens.get(i + 1).map(|s| s.as_str()) == Some("FOREIGN")
                             && upper_tokens.get(i + 2).map(|s| s.as_str()) == Some("SERVER")
                         {
-                            if let Some(server_name) =
-                                tokens.get(i + 3).and_then(|token| sanitize_sql_identifier(token))
+                            if let Some(server_name) = tokens
+                                .get(i + 3)
+                                .and_then(|token| sanitize_sql_identifier(token))
                             {
                                 push_sql_dep(out, "sql_gateway_server", server_name);
                             }
                         } else if upper_tokens.get(i + 1).map(|s| s.as_str()) == Some("FOREIGN")
                             && upper_tokens.get(i + 2).map(|s| s.as_str()) == Some("TABLE")
                         {
-                            if let Some(table_name) =
-                                tokens.get(i + 3).and_then(|token| sanitize_sql_identifier(token))
+                            if let Some(table_name) = tokens
+                                .get(i + 3)
+                                .and_then(|token| sanitize_sql_identifier(token))
                             {
                                 push_sql_dep(out, "sql_gateway_foreign_table", table_name);
                             }
@@ -1552,7 +1568,9 @@ impl ProjectData {
                         }
                     }
                     "sql_field_reference" => {
-                        if let Some(field_ref) = get_string_at_byte_range(content, node.byte_range()) {
+                        if let Some(field_ref) =
+                            get_string_at_byte_range(content, node.byte_range())
+                        {
                             push_sql_dep(out, "sql_field_ref", field_ref);
                         }
                     }
@@ -1577,13 +1595,18 @@ impl ProjectData {
                         }
                     }
                     "query_body_content" => {
-                        if let Some(query_sql) = get_string_at_byte_range(content, node.byte_range()) {
+                        if let Some(query_sql) =
+                            get_string_at_byte_range(content, node.byte_range())
+                        {
                             collect_sql_dependencies_from_text(query_sql.as_str(), out);
                         }
                     }
                     "string_literal" => {
-                        if let Some(raw_literal) = get_string_at_byte_range(content, node.byte_range()) {
-                            if let Some(unquoted) = unquote_objectscript_string(raw_literal.as_str())
+                        if let Some(raw_literal) =
+                            get_string_at_byte_range(content, node.byte_range())
+                        {
+                            if let Some(unquoted) =
+                                unquote_objectscript_string(raw_literal.as_str())
                             {
                                 collect_sql_dependencies_from_text(unquoted.as_str(), out);
                             }
@@ -1611,7 +1634,9 @@ impl ProjectData {
                     "instance_method_call" => {
                         if let Some(base) = get_node_children(node).first().copied() {
                             if base.kind() == "lvn" {
-                                if let Some(name) = get_string_at_byte_range(content, base.byte_range()) {
+                                if let Some(name) =
+                                    get_string_at_byte_range(content, base.byte_range())
+                                {
                                     let trimmed = name.trim();
                                     if !trimmed.is_empty() {
                                         out.insert(trimmed.to_string());
@@ -1678,7 +1703,10 @@ impl ProjectData {
             local_semantic_by_class.insert(class_id, lsm_id);
             sql_deps_by_class.insert(
                 class_id,
-                collect_sql_dependencies_from_tree(document.tree.root_node(), document.content.as_str()),
+                collect_sql_dependencies_from_tree(
+                    document.tree.root_node(),
+                    document.content.as_str(),
+                ),
             );
             oref_call_vars_by_class.insert(
                 class_id,
@@ -1781,8 +1809,9 @@ impl ProjectData {
             }
 
             if let Some(local_semantic_id) = local_semantic_by_class.get(&class_id).copied() {
-                if let Some(local_semantic_model) =
-                    self.global_semantic_model.get_local_semantic(local_semantic_id)
+                if let Some(local_semantic_model) = self
+                    .global_semantic_model
+                    .get_local_semantic(local_semantic_id)
                 {
                     for oref in &local_semantic_model.orefs {
                         if oref.class_name == class_name {
@@ -1825,7 +1854,10 @@ impl ProjectData {
                 .sort_by(|a, b| a.class_name.cmp(&b.class_name));
             tracker.variable_dependencies = variable_deps.into_iter().collect();
             tracker.variable_dependencies.sort();
-            tracker.sql_dependencies = sql_deps_by_class.get(&class_id).cloned().unwrap_or_default();
+            tracker.sql_dependencies = sql_deps_by_class
+                .get(&class_id)
+                .cloned()
+                .unwrap_or_default();
 
             trackers.insert(class_id, tracker);
         }
@@ -1912,7 +1944,7 @@ impl ProjectData {
 
         let Some(class_def_node) = tree
             .root_node()
-            .named_child(tree.root_node().named_child_count() - 1)
+            .named_child(tree.root_node().named_child_count().saturating_sub(1) as u32)
         else {
             return;
         };
@@ -2148,7 +2180,7 @@ impl ProjectData {
 
         let class_name = class.name.as_str();
 
-        let mut is_procedure_block = true;
+        let is_procedure_block;
         let mut symbol_is_public = false;
 
         if let Some(public_method_id) = class.get_public_method_id(&method_name) {

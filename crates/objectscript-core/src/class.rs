@@ -180,11 +180,9 @@ impl Class {
             if keyword.kind() == procedure_block {
                 if keyword.named_child_count() == 1 {
                     self.is_procedure_block = Some(false);
-                }
-                else {
+                } else {
                     self.is_procedure_block = Some(true);
                 }
-
             } else if keyword.kind() == language_keyword {
                 if let Some(rhs) = keyword.named_child(0) {
                     if let Some(text) = get_string_at_byte_range(content, rhs.byte_range()) {

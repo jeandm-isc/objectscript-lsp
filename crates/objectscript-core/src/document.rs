@@ -8,21 +8,21 @@ use tree_sitter::Tree;
 #[derive(Clone, Debug)]
 pub struct Document {
     /// Full file contents.
-    pub(crate) content: String,
+    pub content: String,
     /// Latest Tree-Sitter tree for this file.
-    pub(crate) tree: Tree,
+    pub tree: Tree,
     /// LSP document version, `None` until document is opened.
-    pub(crate) version: Option<i32>,
+    pub version: Option<i32>,
     /// Type of ObjectScript File: `.cls`, `.inc`, or `.mac`
-    pub(crate) file_type: FileType,
+    pub file_type: FileType,
     /// Keeps track of symbols (locations of class, private methods, variables) for the given file.
-    pub(crate) scope_tree: ScopeTree,
+    pub scope_tree: ScopeTree,
     /// An ID that maps to the corresponding local semantic model for this file.
-    pub(crate) local_semantic_model_id: Option<LocalSemanticModelId>,
+    pub local_semantic_model_id: Option<LocalSemanticModelId>,
     /// An ID that maps the the corresponding class for this file, if this is a `.cls` file.
-    pub(crate) class_id: Option<ClassId>,
+    pub class_id: Option<ClassId>,
     /// Name of Class
-    pub(crate) class_name: String,
+    pub class_name: String,
 }
 
 impl Document {

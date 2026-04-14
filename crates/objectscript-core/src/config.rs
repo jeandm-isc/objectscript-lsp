@@ -7,10 +7,10 @@ use serde::Deserialize;
 #[serde(default)]
 pub struct Config {
     /// Enables completion items that include snippet text edits.
-    pub(crate) enable_snippets: bool,
+    pub enable_snippets: bool,
 
     /// Enables document formatting support.
-    pub(crate) enable_formatting: bool,
+    pub enable_formatting: bool,
 
     /// Enables lint/diagnostic checks.
     enable_lint: bool,

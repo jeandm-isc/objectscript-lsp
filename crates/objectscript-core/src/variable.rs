@@ -1,7 +1,7 @@
 use crate::common::{
-    find_return_type, find_var_type_from_expression, generic_skipping_statements,
-    get_node_children, get_string_at_byte_range, start_of_function, successful_exit,
-    find_class_method_calls_in_expression
+    find_class_method_calls_in_expression, find_return_type, find_var_type_from_expression,
+    generic_skipping_statements, get_node_children, get_string_at_byte_range, start_of_function,
+    successful_exit,
 };
 use crate::parse_structures::{ReturnType, VarType, Variable};
 use tree_sitter::{Node, Range};
@@ -27,22 +27,21 @@ pub fn build_variable_from_set_argument_rhs(
         "build_variable_from_set_argument_rhs",
     );
     let mut var_refs = Vec::new();
-    // (class name, method name)  
+    // (class name, method name)
     let mut method_refs = Vec::new();
     let mut is_oref = false;
     let argument_value = find_var_type_from_expression(node.clone(), content);
     for val in argument_value.clone() {
         if let VarType::VarRef(var_name) = val {
             var_refs.push(var_name);
-        }  
-        else if let VarType::ClassMethodCall = val { 
+        } else if let VarType::ClassMethodCall = val {
             let (is_oref_created, calls) = find_class_method_calls_in_expression(node, content);
 
             for (class_name, method_name) in calls {
                 method_refs.push((class_name, method_name));
-            } 
+            }
 
-            is_oref = is_oref_created;           
+            is_oref = is_oref_created;
         }
         // else if let VarType::InstanceVariable(property_name) = val {
         //     property_refs.push(property_name);
@@ -83,7 +82,7 @@ pub fn build_variable_from_argument(
     let children = get_node_children(node.clone());
     let mut argument_type = None;
     let mut argument_values = Vec::new();
-    // (class name, method name)  
+    // (class name, method name)
     let mut method_refs = Vec::new();
     let mut is_oref = false;
     let mut var_refs = Vec::new();
@@ -93,7 +92,7 @@ pub fn build_variable_from_argument(
             // In newer grammar versions, argument type is represented as `return_type` and the
             // typename is the last named child (without the `as` keyword text).
             let type_name_node = node
-                .named_child(node.named_child_count().saturating_sub(1))
+                .named_child(node.named_child_count().saturating_sub(1) as u32)
                 .or_else(|| node.named_child(0));
             if let Some(type_name_node) = type_name_node {
                 if let Some(typename) =
@@ -127,33 +126,29 @@ pub fn build_variable_from_argument(
             };
 
             if default_value_node_type.kind() == "expression" {
-                let (is_oref_created, calls) = find_class_method_calls_in_expression(default_value_node_type, content);
+                let (is_oref_created, calls) =
+                    find_class_method_calls_in_expression(default_value_node_type, content);
                 for (class_name, method_name) in calls {
                     method_refs.push((class_name, method_name));
-                } 
+                }
                 argument_values = find_var_type_from_expression(node.clone(), content);
                 for val in argument_values.clone() {
                     if let VarType::VarRef(var_name) = val {
                         var_refs.push(var_name);
-                    } 
-                    
+                    }
                 }
                 is_oref = is_oref_created;
-            }
-
-            else if default_value_node_type.kind() == "identifier" {
-                let Some(default_value_str) = get_string_at_byte_range(content, default_value_node_type.byte_range()) else {
+            } else if default_value_node_type.kind() == "identifier" {
+                let Some(default_value_str) =
+                    get_string_at_byte_range(content, default_value_node_type.byte_range())
+                else {
                     continue;
                 };
                 var_refs.push(default_value_str.clone());
                 argument_values.push(VarType::VarRef(default_value_str));
-            }
-
-            else if default_value_node_type.kind() == "string_literal" { 
+            } else if default_value_node_type.kind() == "string_literal" {
                 argument_values.push(VarType::String);
-            }
-
-            else if default_value_node_type.kind() == "numeric_literal" { 
+            } else if default_value_node_type.kind() == "numeric_literal" {
                 argument_values.push(VarType::Number);
             }
         }
@@ -166,7 +161,7 @@ pub fn build_variable_from_argument(
         Variable::new(var_name, argument_type, argument_values, is_public, is_oref),
         var_name_range,
         var_refs,
-        method_refs
+        method_refs,
     )
 }
 
@@ -187,7 +182,7 @@ impl Variable {
             arg_type,
             var_type,
             is_public,
-            is_oref
+            is_oref,
         }
     }
 }

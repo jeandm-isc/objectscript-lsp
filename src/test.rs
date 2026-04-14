@@ -1,20 +1,29 @@
 #[cfg(test)]
 mod tests {
     use crate::backend_testing::BackendTester;
-    use crate::parse_structures::{CodeMode, FileType, Language};
-    use crate::workspace::ProjectState;
+    use objectscript_core::common::handle_method_keywords;
+    use objectscript_core::parse_structures::{CodeMode, FileType, Language};
+    use objectscript_core::workspace::ProjectState;
     use std::collections::HashSet;
     use std::env;
     use std::path::PathBuf;
     use tower_lsp::lsp_types::Url;
     use tree_sitter::{Parser, Point};
-    use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT;
-    use crate::common::handle_method_keywords;
+    use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+    use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 
     fn parse_cls(code: &str) -> tree_sitter::Tree {
         let mut parser = Parser::new();
         parser
-            .set_language(&LANGUAGE_OBJECTSCRIPT.into())
+            .set_language(&LANGUAGE_OBJECTSCRIPT_UDL.into())
+            .expect("failed to load objectscript grammar");
+        parser.parse(code, None).expect("parse returned None")
+    }
+
+    fn parse_routine(code: &str) -> tree_sitter::Tree {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
             .expect("failed to load objectscript grammar");
         parser.parse(code, None).expect("parse returned None")
     }
@@ -79,6 +88,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_testing_routine() {
+        let source = r#"
+        heyyy() methodimpl {
+
+        }
+        "#;
+        let tree = parse_routine(source);
+        println!("{:?}", tree.root_node().named_child(0))
+    }
+
+    #[test]
     fn test_keywords() {
         let code = r#"
         Class Demo.Test
@@ -90,8 +110,21 @@ mod tests {
         }
         "#;
         let tree = parse_cls(code);
-        let node = tree.root_node().named_child(0).unwrap().named_child(2).unwrap().named_child(0).unwrap().named_child(0).unwrap().named_child(1).unwrap().named_child(2).unwrap();
-        let result = handle_method_keywords(node,code);
+        let node = tree
+            .root_node()
+            .named_child(0)
+            .unwrap()
+            .named_child(2)
+            .unwrap()
+            .named_child(0)
+            .unwrap()
+            .named_child(0)
+            .unwrap()
+            .named_child(1)
+            .unwrap()
+            .named_child(2)
+            .unwrap();
+        let result = handle_method_keywords(node, code);
         assert_eq!(
             result,
             Some((Some(true), None, Some(CodeMode::Code), true, Vec::new()))
@@ -170,7 +203,14 @@ mod tests {
 
         project_state.update_document(document_url, tree, FileType::Cls, 1, content.as_str());
 
-        let (after_public_variables, after_classes, super_class_id, sub_one_class_id, sub_two_class_id, gsm_classes) = {
+        let (
+            after_public_variables,
+            after_classes,
+            super_class_id,
+            sub_one_class_id,
+            sub_two_class_id,
+            gsm_classes,
+        ) = {
             let project_data = project_state.data.read();
             let super_class_id = *project_data
                 .classes
@@ -301,24 +341,18 @@ mod tests {
             .get(&class_id)
             .expect("missing dependency tracker for Demo.QueryExamples");
 
-        assert!(
-            tracker
-                .sql_dependencies
-                .iter()
-                .any(|dep| dep == "sql_gateway_server:Demo.ExtDB")
-        );
-        assert!(
-            tracker
-                .sql_dependencies
-                .iter()
-                .any(|dep| dep == "sql_gateway_foreign_table:Demo.ExtPatients")
-        );
-        assert!(
-            tracker
-                .sql_dependencies
-                .iter()
-                .any(|dep| dep == "sql_gateway_table_ref:Demo.ExtPatients")
-        );
+        assert!(tracker
+            .sql_dependencies
+            .iter()
+            .any(|dep| dep == "sql_gateway_server:Demo.ExtDB"));
+        assert!(tracker
+            .sql_dependencies
+            .iter()
+            .any(|dep| dep == "sql_gateway_foreign_table:Demo.ExtPatients"));
+        assert!(tracker
+            .sql_dependencies
+            .iter()
+            .any(|dep| dep == "sql_gateway_table_ref:Demo.ExtPatients"));
     }
 
     #[tokio::test]
@@ -350,17 +384,16 @@ mod tests {
             .method_calls
             .iter()
             .any(|site| site.callee_class == "External.ClassTwo" && site.callee_method == "Ping"));
-        assert!(class
-            .method_calls
-            .iter()
-            .any(|site| site.callee_class == "External.ClassThree" && site.callee_method == "Pong"));
-        assert!(class
-            .method_calls
-            .iter()
-            .any(|site| {
-                site.callee_class == "Demo.MethodCallDependencies"
-                    && site.callee_method == "LocalSelf"
-            }));
+        assert!(
+            class
+                .method_calls
+                .iter()
+                .any(|site| site.callee_class == "External.ClassThree"
+                    && site.callee_method == "Pong")
+        );
+        assert!(class.method_calls.iter().any(|site| {
+            site.callee_class == "Demo.MethodCallDependencies" && site.callee_method == "LocalSelf"
+        }));
         // EC-DEP-006: unresolved external symbols are preserved as dependencies with no symbol resolution.
         assert!(class
             .method_calls
@@ -383,8 +416,7 @@ mod tests {
             site.callee_class == "External.ClassThree" && site.callee_method == "Pong"
         }));
         assert!(!tracker.method_dependencies.iter().any(|site| {
-            site.callee_class == "Demo.MethodCallDependencies"
-                && site.callee_method == "LocalSelf"
+            site.callee_class == "Demo.MethodCallDependencies" && site.callee_method == "LocalSelf"
         }));
     }
 
@@ -506,7 +538,9 @@ mod tests {
             .into_iter()
             .map(|(url, _)| url.path().to_string())
             .collect();
-        assert!(paths.iter().any(|p| p.ends_with("testing-variable-building.cls")));
+        assert!(paths
+            .iter()
+            .any(|p| p.ends_with("testing-variable-building.cls")));
         assert!(paths.iter().any(|p| p.ends_with("subclass.cls")));
         assert!(paths.iter().any(|p| p.ends_with("subclass_two.cls")));
     }
@@ -549,8 +583,8 @@ mod tests {
             .join("objectscript-tests")
             .join("navigation")
             .join("implementation");
-        let super_url = Url::from_file_path(project_root.join("super.cls"))
-            .expect("failed to build super url");
+        let super_url =
+            Url::from_file_path(project_root.join("super.cls")).expect("failed to build super url");
         let (backend, uri) = setup_backend_and_workspace(project_root).await;
         let project_state = backend.get_project(&uri).expect("missing project state");
         let project_data = project_state.data.read();
@@ -575,22 +609,21 @@ mod tests {
             .join("variables");
         let (backend, uri) = setup_backend_and_workspace(variables_root).await;
         let project_state = backend.get_project(&uri).expect("missing project state");
-        let project_data = project_state.data.read();
-
-        let sub_class_id = *project_data
-            .classes
-            .get("SubClassOne")
-            .expect("missing SubClassOne");
-        let sub_tracker = project_data
-            .dependency_trackers
-            .get(&sub_class_id)
-            .expect("missing dependency tracker for SubClassOne");
-        assert!(sub_tracker
-            .class_dependencies
-            .iter()
-            .any(|dep| dep.class_name == "SuperClass"));
-
-        drop(project_data);
+        let has_superclass_dependency = {
+            let project_data = project_state.data.read();
+            let sub_class_id = *project_data
+                .classes
+                .get("SubClassOne")
+                .expect("missing SubClassOne");
+            project_data
+                .dependency_trackers
+                .get(&sub_class_id)
+                .expect("missing dependency tracker for SubClassOne")
+                .class_dependencies
+                .iter()
+                .any(|dep| dep.class_name == "SuperClass")
+        };
+        assert!(has_superclass_dependency);
 
         // Public/private oref definition storage assertion.
         let oref_root = env::current_dir()
@@ -601,7 +634,8 @@ mod tests {
         let (backend, uri) = setup_backend_and_workspace(oref_root.clone()).await;
         let project_state = backend.get_project(&uri).expect("missing project state");
         let project_data = project_state.data.read();
-        let document_url = Url::from_file_path(oref_root).expect("failed to build oref fixture url");
+        let document_url =
+            Url::from_file_path(oref_root).expect("failed to build oref fixture url");
 
         let class_id = *project_data
             .classes
@@ -648,6 +682,4 @@ mod tests {
             .expect("failed to get scope by id");
         assert!(scope.private_oref_defs.contains_key("pObj"));
     }
-
-
 }

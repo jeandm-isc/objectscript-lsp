@@ -5,23 +5,23 @@ use tree_sitter::{Point, Range};
 
 /// A lexical scope within a document.
 #[derive(Clone, Debug)]
-pub(crate) struct Scope {
+pub struct Scope {
     /// Start Point of Scope.
-    pub(crate) start: Point,
+    pub start: Point,
     /// End Point of Scope.
-    pub(crate) end: Point,
+    pub end: Point,
     /// Optional: Id of Parent Scope.
-    pub(crate) parent: Option<ScopeId>,
+    pub parent: Option<ScopeId>,
     /// Ids of Child Scopes.
-    pub(crate) children: Vec<ScopeId>,
+    pub children: Vec<ScopeId>,
     /// Stores the Variable Symbols defined in this scope.
-    pub(crate) variable_symbols: Vec<VariableSymbol>,
+    pub variable_symbols: Vec<VariableSymbol>,
     /// Stores variable name -> VariableGlobalSymbolId(Index) for public variables defined in this scope.
-    pub(crate) public_var_defs: HashMap<String, VariableGlobalSymbolId>,
+    pub public_var_defs: HashMap<String, VariableGlobalSymbolId>,
     /// Stores variable name -> VariableSymbolId(Index) for private variables defined in this scope.
-    pub(crate) private_variable_defs: HashMap<String, VariableSymbolId>,
+    pub private_variable_defs: HashMap<String, VariableSymbolId>,
     /// Stores oref name -> VariableSymbolId(Index) for private orefs defined in this scope.
-    pub(crate) private_oref_defs: HashMap<String, VariableSymbolId>,
+    pub private_oref_defs: HashMap<String, VariableSymbolId>,
 }
 impl Scope {
     /// Create a new scope node with the given bounds and optional parent.
@@ -119,13 +119,13 @@ pub struct ScopeTree {
     /// Stores ScopeId -> Scope for all Scopes in the document.
     pub scopes: HashMap<ScopeId, Scope>,
     /// The root ScopeId, which spans the whole document.
-    pub(crate) root: ScopeId,
+    pub root: ScopeId,
     /// The iterator that keeps track of the Id to assign to the next scope.
-    pub(crate) next_scope_id: usize,
+    pub next_scope_id: usize,
     /// Stores method name -> Method Symbol for all private methods in the document.
     private_method_defs: HashMap<String, MethodSymbol>,
     /// The Id corresponding to the class definition symbol for this document.
-    pub(crate) class_def: ClassGlobalSymbolId,
+    pub class_def: ClassGlobalSymbolId,
 }
 
 impl Clone for ScopeTree {
@@ -260,7 +260,7 @@ impl ScopeTree {
             generic_exit_statements("Scope", "new_variable_symbol");
             return None;
         };
-        let sym_id = scope.new_variable_symbol(name.clone(),range, var_deps);
+        let sym_id = scope.new_variable_symbol(name.clone(), range, var_deps);
         successful_exit("Scope", "new_variable_symbol");
         Some(sym_id)
     }

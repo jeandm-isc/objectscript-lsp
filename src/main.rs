@@ -1,23 +1,11 @@
 use crate::server::BackendWrapper;
 use tower_lsp::{LspService, Server};
+#[cfg(test)]
 mod backend_testing;
-mod class;
-mod common;
-mod config;
-mod document;
-mod global_semantic;
-mod local_semantic;
 mod lsp;
-mod method;
-mod override_index;
-mod parse_structures;
-mod scope_structures;
-mod scope_tree;
 mod server;
+#[cfg(test)]
 mod test;
-mod variable;
-mod workspace;
-mod dependency_tracker;
 
 #[tokio::main]
 async fn main() {

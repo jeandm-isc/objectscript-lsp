@@ -1,4 +1,4 @@
-Class TestingClassKeywordInheritance [Not ProcedureBlock, Language = objectscript, inheritance=right]
+Class TestingClassKeywordInheritance.c [Not ProcedureBlock, Language = objectscript, inheritance=right]
 {
     Method newVarChange() [ProcedureBlock=1] {
         set x = 2
@@ -13,6 +13,7 @@ Class TestingClassKeywordInheritance [Not ProcedureBlock, Language = objectscrip
     Method testingIndentation() {
         set x = 3
         w x
+       
     }
 
 }

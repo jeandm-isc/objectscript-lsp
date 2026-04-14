@@ -1,12 +1,12 @@
-use crate::common::{
+use crate::server::BackendWrapper;
+use objectscript_core::common::{
     advance_point, generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
     get_string_at_byte_range, method_name_from_identifier_node, point_to_byte, position_to_point,
     start_of_function, successful_exit, ts_range_to_lsp_range,
 };
-use crate::config::Config;
-use crate::parse_structures::FileType;
-use crate::server::BackendWrapper;
-use crate::workspace::ProjectState;
+use objectscript_core::config::Config;
+use objectscript_core::parse_structures::FileType;
+use objectscript_core::workspace::ProjectState;
 use parking_lot::RwLock;
 use serde_json;
 use std::process::exit;
@@ -124,9 +124,9 @@ impl LanguageServer for BackendWrapper {
     }
 
     async fn initialized(&self, _: InitializedParams) {
-        // register watchers for any .cls, .mac, and .inc files in the workspace
+        // register watchers for any .cls and .inc files in the workspace
         start_of_function("LSP", "initialized");
-        let globs = ["**/*.cls", "**/*.mac", "**/*.inc"];
+        let globs = ["**/*.cls", "**/*.inc"];
         let watchers = globs
             .into_iter()
             .map(|g| FileSystemWatcher {
@@ -481,13 +481,11 @@ impl LanguageServer for BackendWrapper {
         start_of_function("LSP", "did_open");
         let uri = params.text_document.uri;
         let path = uri.path();
-        if !path.ends_with(".cls") && !path.ends_with(".mac") && !path.ends_with(".inc") {
+        if !path.ends_with(".cls") && !path.ends_with(".inc") {
             return;
         }
         let file_type = if path.ends_with(".cls") {
             FileType::Cls
-        } else if path.ends_with(".mac") {
-            FileType::Mac
         } else {
             FileType::Inc
         };

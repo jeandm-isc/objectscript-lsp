@@ -1,5 +1,7 @@
 use crate::common::{generic_exit_statements, start_of_function, successful_exit};
-use crate::parse_structures::{Variable, PrivateVarId, Method, PrivateMethodId, ClassProperty, Oref, PrivateOrefId};
+use crate::parse_structures::{
+    ClassProperty, Method, Oref, PrivateMethodId, PrivateOrefId, PrivateVarId, Variable,
+};
 
 /// Per-document private semantic state (methods, properties, variables).
 ///
@@ -37,7 +39,7 @@ impl LocalSemanticModel {
     /// Adds a new private/local variable to this model and returns its `PrivateVarId`.
     ///
     /// The returned id is the index of the variable in the internal `variables` vector.
-    pub(crate) fn new_variable(&mut self, variable: Variable) -> PrivateVarId {
+    pub fn new_variable(&mut self, variable: Variable) -> PrivateVarId {
         start_of_function("LocalSemanticModel", "new_variable");
         let id = PrivateVarId(self.variables.len());
         eprintln!(
@@ -52,7 +54,7 @@ impl LocalSemanticModel {
     /// Adds a new private/local oref to this model and returns its `PrivateOrefId`.
     ///
     /// The returned id is the index of the oref in the internal `orefs` vector.
-    pub(crate) fn new_oref(&mut self, oref: Oref) -> PrivateOrefId {
+    pub fn new_oref(&mut self, oref: Oref) -> PrivateOrefId {
         start_of_function("LocalSemanticModel", "new_oref");
         let id = PrivateOrefId(self.orefs.len());
         eprintln!(
@@ -67,7 +69,7 @@ impl LocalSemanticModel {
     /// Adds a new private/local method to this model and returns its `PrivateMethodId`.
     ///
     /// The returned id is the index of the method in the internal `methods` vector.
-    pub(crate) fn new_method(&mut self, method: Method) -> PrivateMethodId {
+    pub fn new_method(&mut self, method: Method) -> PrivateMethodId {
         start_of_function("LocalSemanticModel", "new_method");
         let id = PrivateMethodId(self.methods.len());
         eprintln!(
@@ -82,7 +84,7 @@ impl LocalSemanticModel {
     /// Returns an immutable reference to the private/local method at `private_method_id`.
     ///
     /// Logs a warning and returns `None` if the index is out of bounds.
-    pub(crate) fn get_method(&self, private_method_id: usize) -> Option<&Method> {
+    pub fn get_method(&self, private_method_id: usize) -> Option<&Method> {
         start_of_function("LocalSemanticModel", "get_method");
         let result = self.methods.get(private_method_id);
         match result {
@@ -101,7 +103,7 @@ impl LocalSemanticModel {
     /// Returns a mutable reference to the private/local method at `index`.
     ///
     /// Logs a warning and returns `None` if the index is out of bounds.
-    pub(crate) fn get_method_mut(&mut self, index: usize) -> Option<&mut Method> {
+    pub fn get_method_mut(&mut self, index: usize) -> Option<&mut Method> {
         start_of_function("LocalSemanticModel", "get_method_mut");
         if index > self.methods.len() {
             eprintln!("Warning: Failed to get method from local semantic model: Index {:?} out of bounds for methods vector of len: {sep} {:?} {sep}", index, self.methods.len(), sep= "\n");
@@ -111,4 +113,3 @@ impl LocalSemanticModel {
         self.methods.get_mut(index)
     }
 }
-
