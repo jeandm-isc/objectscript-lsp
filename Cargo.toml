@@ -11,8 +11,8 @@ objectscript-core = { path = "crates/objectscript-core" }
 tower-lsp = "0.20.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "fs"] }
 tree-sitter = "0.26.6"
-tree-sitter-objectscript = "1.6.3"
-tree-sitter-objectscript-routine = "1.7.5"
+tree-sitter-objectscript = "1.7.7"
+tree-sitter-objectscript-routine = "1.7.9"
 serde = "1.0.228"
 serde_json = "1.0.145"
 parking_lot = "0.12.5"

@@ -126,7 +126,7 @@ impl LanguageServer for BackendWrapper {
     async fn initialized(&self, _: InitializedParams) {
         // register watchers for any .cls and .inc files in the workspace
         start_of_function("LSP", "initialized");
-        let globs = ["**/*.cls", "**/*.inc"];
+        let globs = ["**/*.cls", "**/*.inc", "**/*.rtn", "**/*.mac", "**/*.int"];
         let watchers = globs
             .into_iter()
             .map(|g| FileSystemWatcher {
@@ -481,23 +481,26 @@ impl LanguageServer for BackendWrapper {
         start_of_function("LSP", "did_open");
         let uri = params.text_document.uri;
         let path = uri.path();
-        if !path.ends_with(".cls") && !path.ends_with(".inc") {
+        if !path.ends_with(".cls")
+            && !path.ends_with(".inc")
+            && !path.ends_with(".rtn")
+            && !path.ends_with(".mac")
+            && !path.ends_with(".int")
+        {
             return;
         }
         let file_type = if path.ends_with(".cls") {
             FileType::Cls
         } else {
-            FileType::Inc
+            FileType::Routine
         };
+        self.0.handle_did_open(
+            uri,
+            params.text_document.text,
+            file_type,
+            params.text_document.version,
+        );
 
-        if file_type == FileType::Cls {
-            self.0.handle_did_open(
-                uri,
-                params.text_document.text,
-                file_type,
-                params.text_document.version,
-            );
-        }
         successful_exit("LSP", "did_open");
     }
 
@@ -508,7 +511,12 @@ impl LanguageServer for BackendWrapper {
             .await;
         let uri = params.text_document.uri;
         let path = uri.path();
-        if !path.ends_with(".cls") {
+        if !path.ends_with(".cls")
+            && !path.ends_with(".inc")
+            && !path.ends_with(".rtn")
+            && !path.ends_with(".mac")
+            && !path.ends_with(".int")
+        {
             return;
         }
         let Some(project) = self.0.get_project_from_document_url(&uri) else {
@@ -518,7 +526,11 @@ impl LanguageServer for BackendWrapper {
             project.get_document_info(&uri)
         else {
             let new_version = params.text_document.version;
-            let file_type = FileType::Cls;
+            let file_type = if path.ends_with(".cls") {
+                FileType::Cls
+            } else {
+                FileType::Routine
+            };
             // Try to get current cached doc
 
             // Base text: prefer disk if available, otherwise empty.
@@ -578,7 +590,8 @@ impl LanguageServer for BackendWrapper {
                     text.clone(),
                     new_tree.clone(),
                     file_type,
-                    class_name,
+                    Some(class_name),
+                    None,
                     Some(new_version),
                 );
             }

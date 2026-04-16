@@ -1,6 +1,7 @@
 use crate::common::{generic_exit_statements, start_of_function, successful_exit};
 use crate::parse_structures::{
-    ClassProperty, Method, Oref, PrivateMethodId, PrivateOrefId, PrivateVarId, Variable,
+    ClassProperty, Method, Oref, PrivateMethodId, PrivateOrefId, PrivateProcedureId,
+    PrivateSubroutineId, PrivateVarId, Procedure, Subroutine, Variable,
 };
 
 /// Per-document private semantic state (methods, properties, variables).
@@ -9,6 +10,8 @@ use crate::parse_structures::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalSemanticModel {
     pub methods: Vec<Method>,
+    pub procedures: Vec<Procedure>,
+    pub subroutines: Vec<Subroutine>,
     pub properties: Vec<ClassProperty>,
     pub variables: Vec<Variable>,
     pub orefs: Vec<Oref>,
@@ -20,6 +23,8 @@ impl LocalSemanticModel {
     pub fn new() -> Self {
         Self {
             methods: Vec::new(),
+            procedures: Vec::new(),
+            subroutines: Vec::new(),
             properties: Vec::new(),
             variables: Vec::new(),
             orefs: Vec::new(),
@@ -30,6 +35,8 @@ impl LocalSemanticModel {
     /// Clears all stored methods/properties/variables and marks the model as inactive.
     pub fn clear(&mut self) {
         self.methods.clear();
+        self.procedures.clear();
+        self.subroutines.clear();
         self.properties.clear();
         self.variables.clear();
         self.orefs.clear();
@@ -81,6 +88,22 @@ impl LocalSemanticModel {
         id
     }
 
+    pub fn new_procedure(&mut self, procedure: Procedure) -> PrivateProcedureId {
+        start_of_function("LocalSemanticModel", "new_procedure");
+        let id = PrivateProcedureId(self.procedures.len());
+        self.procedures.push(procedure);
+        successful_exit("LocalSemanticModel", "new_procedure");
+        id
+    }
+
+    pub fn new_subroutine(&mut self, subroutine: Subroutine) -> PrivateSubroutineId {
+        start_of_function("LocalSemanticModel", "new_subroutine");
+        let id = PrivateSubroutineId(self.subroutines.len());
+        self.subroutines.push(subroutine);
+        successful_exit("LocalSemanticModel", "new_subroutine");
+        id
+    }
+
     /// Returns an immutable reference to the private/local method at `private_method_id`.
     ///
     /// Logs a warning and returns `None` if the index is out of bounds.
@@ -111,5 +134,53 @@ impl LocalSemanticModel {
         }
         successful_exit("LocalSemanticModel", "get_method_mut");
         self.methods.get_mut(index)
+    }
+
+    pub fn get_procedure(&self, index: usize) -> Option<&Procedure> {
+        start_of_function("LocalSemanticModel", "get_procedure");
+        let result = self.procedures.get(index);
+        match result {
+            None => {
+                generic_exit_statements("LocalSemanticModel", "get_procedure");
+                result
+            }
+            Some(_) => {
+                successful_exit("LocalSemanticModel", "get_procedure");
+                result
+            }
+        }
+    }
+
+    pub fn get_procedure_mut(&mut self, index: usize) -> Option<&mut Procedure> {
+        start_of_function("LocalSemanticModel", "get_procedure_mut");
+        if index > self.procedures.len() {
+            generic_exit_statements("LocalSemanticModel", "get_procedure_mut");
+        }
+        successful_exit("LocalSemanticModel", "get_procedure_mut");
+        self.procedures.get_mut(index)
+    }
+
+    pub fn get_subroutine(&self, index: usize) -> Option<&Subroutine> {
+        start_of_function("LocalSemanticModel", "get_subroutine");
+        let result = self.subroutines.get(index);
+        match result {
+            None => {
+                generic_exit_statements("LocalSemanticModel", "get_subroutine");
+                result
+            }
+            Some(_) => {
+                successful_exit("LocalSemanticModel", "get_subroutine");
+                result
+            }
+        }
+    }
+
+    pub fn get_subroutine_mut(&mut self, index: usize) -> Option<&mut Subroutine> {
+        start_of_function("LocalSemanticModel", "get_subroutine_mut");
+        if index > self.subroutines.len() {
+            generic_exit_statements("LocalSemanticModel", "get_subroutine_mut");
+        }
+        successful_exit("LocalSemanticModel", "get_subroutine_mut");
+        self.subroutines.get_mut(index)
     }
 }

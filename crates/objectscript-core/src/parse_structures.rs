@@ -7,6 +7,10 @@ use tree_sitter::Range;
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ClassId(pub usize);
 
+/// Stores the Index into `GlobalSemanticModel::routines`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct RoutineId(pub usize);
+
 /// Stores the Index into the per-class public method vec in `GlobalSemanticModel::methods::ClassId`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PublicMethodId(pub usize);
@@ -34,6 +38,18 @@ pub struct PrivateOrefId(pub usize);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PublicOrefId(pub usize);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct PrivateProcedureId(pub usize);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct PublicProcedureId(pub usize);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct PrivateSubroutineId(pub usize);
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct PublicSubroutineId(pub usize);
 
 /// Index into `GlobalSemanticModel::private`, the vec that holds all local semantic models in a workspace.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -111,6 +127,17 @@ pub struct Class {
     pub active: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Routine {
+    pub name: String,
+    pub macros: Vec<String>,
+    pub private_procedures: HashMap<String, PrivateProcedureId>,
+    pub public_procedures: HashMap<String, PublicProcedureId>,
+    pub private_subroutines: HashMap<String, PrivateSubroutineId>,
+    pub public_subroutines: HashMap<String, PublicSubroutineId>,
+    pub method_calls: Vec<MethodCallSite>,
+    pub active: bool,
+}
 /// Language keyword values supported for classes/methods.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Language {
@@ -168,6 +195,27 @@ pub struct Method {
     pub code_mode: CodeMode,
     /// Names declared in `PublicList(...)` of ProcedureBlocks.
     pub public_variables_declared: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Procedure {
+    pub name: String,
+    pub is_public: bool,
+    pub public_variables_declared: Vec<String>,
+    /// Stores variable name -> id for all private variables in this method.
+    pub private_variables: HashMap<String, PrivateVarId>,
+    /// Stores variable name -> id for all public variables in this method.
+    pub public_variables: HashMap<String, PublicVarId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Subroutine {
+    pub name: String,
+    pub is_public: bool,
+    /// Stores variable name -> id for all private variables in this method.
+    pub private_variables: HashMap<String, PrivateVarId>,
+    /// Stores variable name -> id for all public variables in this method.
+    pub public_variables: HashMap<String, PublicVarId>,
 }
 
 /// CodeMode keyword values supported for methods.
@@ -264,8 +312,7 @@ pub enum VarType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileType {
     Cls,
-    Mac,
-    Inc,
+    Routine,
 }
 
 /// Unresolved method call site extracted from a method body.
@@ -281,4 +328,30 @@ pub struct UnresolvedCallSite {
     pub call_range: Range,
     /// Ranges for each argument expression.
     pub arg_ranges: Vec<Range>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OldDottedDoMatch {
+    pub command_do_range: std::ops::Range<usize>,
+    pub keyword_do_old_range: std::ops::Range<usize>,
+    pub do_statement_after_range: Option<std::ops::Range<usize>>,
+    pub dotted_statement_ranges: Vec<std::ops::Range<usize>>,
+    pub lifted_statement_lines: Vec<String>,
+    pub split_statement_prefix: String,
+    pub enclosing_member_range: std::ops::Range<usize>,
+    pub enclosing_member_name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct GeneratedRoutineBlock {
+    pub name: String,
+    pub text: String,
+    pub insert_at: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct RefactorStep {
+    pub replace_range: std::ops::Range<usize>,
+    pub replacement: String,
+    pub generated_block: GeneratedRoutineBlock,
 }

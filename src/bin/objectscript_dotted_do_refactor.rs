@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tree_sitter::{Node, Parser};
-use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT_UDL;
 use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 use walkdir::WalkDir;
 

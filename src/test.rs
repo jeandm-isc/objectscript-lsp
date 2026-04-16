@@ -1,15 +1,16 @@
 #[cfg(test)]
 mod tests {
     use crate::backend_testing::BackendTester;
-    use objectscript_core::common::handle_method_keywords;
+    use objectscript_core::common::{handle_method_keywords, pretty_print_tree};
     use objectscript_core::parse_structures::{CodeMode, FileType, Language};
+    use objectscript_core::routine::refactor_old_dotted_do_commands;
     use objectscript_core::workspace::ProjectState;
     use std::collections::HashSet;
     use std::env;
     use std::path::PathBuf;
     use tower_lsp::lsp_types::Url;
-    use tree_sitter::{Parser, Point};
-    use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+    use tree_sitter::{Parser, Point, Query, QueryCursor, StreamingIterator};
+    use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT_UDL;
     use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 
     fn parse_cls(code: &str) -> tree_sitter::Tree {
@@ -45,6 +46,51 @@ mod tests {
 
         let _ = backend.index_workspace(&uri).await;
         (backend, uri)
+    }
+
+    fn pretty_print_workspace(project_data: &objectscript_core::workspace::ProjectData) {
+        println!("================ Workspace ================");
+        println!("documents:");
+        for (url, document) in &project_data.documents {
+            println!("  {}", url.path());
+            println!("    content: {}", document.content);
+            println!("    file_type: {:?}", document.file_type);
+            println!("    class_name: {:?}", document.class_name);
+            println!("    routine_name: {:?}", document.routine_name);
+            println!("    class_id: {:?}", document.class_id);
+            println!("    routine_id: {:?}", document.routine_id);
+            println!(
+                "    local_semantic_model_id: {:?}",
+                document.local_semantic_model_id
+            );
+            println!("    scope_tree: {:#?}", document.scope_tree);
+        }
+        println!("classes: {:#?}", project_data.classes);
+        println!("routines: {:#?}", project_data.routines);
+        println!("class_defs: {:#?}", project_data.class_defs);
+        println!("routine_defs: {:#?}", project_data.routine_defs);
+        println!("pub_method_defs: {:#?}", project_data.pub_method_defs);
+        println!("pub_procedure_defs: {:#?}", project_data.pub_procedure_defs);
+        println!(
+            "pub_subroutine_defs: {:#?}",
+            project_data.pub_subroutine_defs
+        );
+        println!("pub_var_defs: {:#?}", project_data.pub_var_defs);
+        println!(
+            "routine_pub_var_defs: {:#?}",
+            project_data.routine_pub_var_defs
+        );
+        println!("pub_oref_defs: {:#?}", project_data.pub_oref_defs);
+        println!(
+            "routine_pub_oref_defs: {:#?}",
+            project_data.routine_pub_oref_defs
+        );
+        println!("override_index: {:#?}", project_data.override_index);
+        println!(
+            "global_semantic_model: {:#?}",
+            project_data.global_semantic_model
+        );
+        println!("===========================================");
     }
 
     fn point_for_substring_n(content: &str, needle: &str, occurrence: usize) -> Point {
@@ -90,12 +136,12 @@ mod tests {
     #[test]
     fn parse_testing_routine() {
         let source = r#"
-        heyyy() methodimpl {
+heyyy() methodimpl {
 
         }
         "#;
         let tree = parse_routine(source);
-        println!("{:?}", tree.root_node().named_child(0))
+        println!("{}", pretty_print_tree(&tree, source))
     }
 
     #[test]
@@ -543,6 +589,152 @@ mod tests {
             .any(|p| p.ends_with("testing-variable-building.cls")));
         assert!(paths.iter().any(|p| p.ends_with("subclass.cls")));
         assert!(paths.iter().any(|p| p.ends_with("subclass_two.cls")));
+    }
+
+    #[tokio::test]
+    async fn test_routines() {
+        let project_root = env::current_dir()
+            .unwrap()
+            .join("objectscript-tests")
+            .join("routines");
+        let (backend, uri) = setup_backend_and_workspace(project_root).await;
+        let project_state = backend.get_project(&uri).expect("missing project state");
+        let project_data = project_state.data.read();
+        pretty_print_workspace(&project_data);
+    }
+
+    #[tokio::test]
+    async fn test_refactor_do() {
+        let routines_root = env::current_dir()
+            .unwrap()
+            .join("objectscript-tests")
+            .join("routines");
+        let actual_result_path = routines_root.join("test-actual-result.mac");
+        let actual_result_two_path = routines_root.join("test-actual-result-2.mac");
+        let _ = std::fs::remove_file(&actual_result_path);
+        let _ = std::fs::remove_file(&actual_result_two_path);
+
+        let test_mac_path = routines_root.join("test.mac");
+        let test_mac_url = Url::from_file_path(&test_mac_path).unwrap();
+
+        let (backend, uri) = setup_backend_and_workspace(routines_root).await;
+        let project_state = backend.get_project(&uri).expect("missing project state");
+        let mut project_data = project_state.data.write();
+        project_data.refactor();
+        let (_, content, _, tree ) = project_data.get_document_info(&test_mac_url).unwrap();
+        std::fs::write(&actual_result_path, content).unwrap();
+        let contents = std::fs::read_to_string("objectscript-tests/routines/test-expected-one.mac").unwrap();
+        let expected_tree = parse_routine(contents.as_str());
+        let content2 = std::fs::read_to_string(&test_mac_path).unwrap();
+        let result = refactor_old_dotted_do_commands(content2.as_str());
+        std::fs::write(&actual_result_two_path, result).unwrap();
+        // println!("{}", pretty_print_tree(&tree, content.as_str()));
+
+
+        // println!("{}", pretty_print_tree(&expected_tree, contents.as_str()));
+
+        assert_eq!(
+            tree.root_node().to_sexp(),
+            expected_tree.root_node().to_sexp(),
+        );
+        
+        // for (_,doc) in project_data.documents.iter() {
+        //     if doc.routine_name.is_some() {
+        //         let old_version = doc.tree.clone();
+        //         let refactored_version = refactor_old_dotted_do_commands(doc.content.as_str());
+        //         let refactored_tree = parse_routine(refactored_version.as_str());
+        //         assert_eq!(
+        //             refactored_tree.root_node().to_sexp(),
+        //             old_version.root_node().to_sexp(),
+        //         );
+        //     }
+        // }
+        // let gsm = project_data.global_semantic_model.clone();
+        // for (routine_name, routine_id) in project_data.routines.iter() {
+        //     let routine = gsm.get_routine(routine_id.0).unwrap();
+            
+        // }
+    }
+
+    #[test]
+    fn refactors_old_dotted_do_into_generated_subroutines() {
+        let input = r#"ROUTINE test
+
+check() private
+ set x = 2
+ set y = 5
+ i x = 2 d  d okay
+ . set x = 1.2
+ . set y = 1.2
+ . w !,"goodbye" d
+ . . new x
+ . . set x = 250
+ . quit
+  w !,"again x=",x
+  w !,"y=",y
+  w !,"leaving"
+  quit
+
+after
+ quit
+"#;
+        let expected = r#"ROUTINE test
+
+check() private
+ set x = 2
+ set y = 5
+ i x = 2 d checkSubroutine1
+ d okay
+  w !,"again x=",x
+  w !,"y=",y
+  w !,"leaving"
+  quit
+
+checkSubroutine
+ new x
+ set x = 250
+
+
+checkSubroutine1
+ set x = 1.2
+ set y = 1.2
+ w !,"goodbye" d checkSubroutine
+ quit
+
+after
+ quit
+"#;
+
+        let actual = refactor_old_dotted_do_commands(input);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn query_dotted_statements() {
+        let contents = std::fs::read_to_string("objectscript-tests/routines/test.mac").unwrap();
+        let language = LANGUAGE_OBJECTSCRIPT_ROUTINE.into();
+        let tree = parse_routine(contents.as_str());
+
+        let query = Query::new(  
+            &language,  
+            "(command_do (keyword_do_old)) @do_command"  
+        ).unwrap();
+        let mut cursor = QueryCursor::new();
+        let match_count = cursor
+            .matches(&query, tree.root_node(), contents.as_bytes())
+            .count();
+
+        println!("match_count = {}", match_count);
+
+        let mut captures = cursor.captures(&query, tree.root_node(), contents.as_bytes());
+        while let Some((mat, capture_index)) = captures.next() {  
+            let capture = mat.captures[*capture_index];  
+            let capture_name = &query.capture_names()[capture.index as usize];
+            println!("CAPTURE= {:?}", capture);  
+            // Use capture_name and capture.node  
+            let content = contents.as_str().get(capture.node.byte_range()).unwrap();
+            println!("CONTENT = {:?}", content)
+        }
     }
 
     #[tokio::test]

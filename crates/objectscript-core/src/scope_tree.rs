@@ -124,8 +124,14 @@ pub struct ScopeTree {
     pub next_scope_id: usize,
     /// Stores method name -> Method Symbol for all private methods in the document.
     private_method_defs: HashMap<String, MethodSymbol>,
-    /// The Id corresponding to the class definition symbol for this document.
-    pub class_def: ClassGlobalSymbolId,
+    /// Stores procedure name -> Procedure Symbol for all private procedures in the document.
+    private_procedure_defs: HashMap<String, ProcedureSymbol>,
+    /// Stores subroutine name -> Subroutine Symbol for all private subroutines in the document.
+    private_subroutine_defs: HashMap<String, SubroutineSymbol>,
+    /// The Id corresponding to the class definition symbol for this document when this is a class file.
+    pub class_def: Option<ClassGlobalSymbolId>,
+    /// The Id corresponding to the routine definition symbol for this document when this is a routine file.
+    pub routine_def: Option<RoutineGlobalSymbolId>,
 }
 
 impl Clone for ScopeTree {
@@ -136,14 +142,17 @@ impl Clone for ScopeTree {
             root: self.root,
             next_scope_id: self.next_scope_id,
             private_method_defs: self.private_method_defs.clone(),
+            private_procedure_defs: self.private_procedure_defs.clone(),
+            private_subroutine_defs: self.private_subroutine_defs.clone(),
             class_def: self.class_def,
+            routine_def: self.routine_def,
         }
     }
 }
 
 impl ScopeTree {
     /// Create a new scope tree with a single root scope spanning the entire document.
-    pub fn new(class_symbol_id: ClassGlobalSymbolId) -> Self {
+    pub fn new_for_class(class_symbol_id: ClassGlobalSymbolId) -> Self {
         let root_id = ScopeId(0);
         let root_scope = Scope::new(
             Point { row: 0, column: 0 },
@@ -160,7 +169,35 @@ impl ScopeTree {
             root: root_id,
             next_scope_id: 1,
             private_method_defs: HashMap::new(),
-            class_def: class_symbol_id,
+            private_procedure_defs: HashMap::new(),
+            private_subroutine_defs: HashMap::new(),
+            class_def: Some(class_symbol_id),
+            routine_def: None,
+        }
+    }
+
+    /// Create a new scope tree with a single root scope spanning the entire routine document.
+    pub fn new_for_routine(routine_symbol_id: RoutineGlobalSymbolId) -> Self {
+        let root_id = ScopeId(0);
+        let root_scope = Scope::new(
+            Point { row: 0, column: 0 },
+            Point {
+                row: usize::MAX,
+                column: usize::MAX,
+            },
+            None,
+        );
+        let mut scopes = HashMap::new();
+        scopes.insert(root_id, root_scope);
+        Self {
+            scopes,
+            root: root_id,
+            next_scope_id: 1,
+            private_method_defs: HashMap::new(),
+            private_procedure_defs: HashMap::new(),
+            private_subroutine_defs: HashMap::new(),
+            class_def: None,
+            routine_def: Some(routine_symbol_id),
         }
     }
 
@@ -181,9 +218,39 @@ impl ScopeTree {
             generic_exit_statements("Scope", "pub_variable_in_scope");
             return None;
         };
+        let Some(class_def) = self.class_def else {
+            generic_exit_statements("Scope", "pub_variable_in_scope");
+            return None;
+        };
 
         successful_exit("Scope", "pub_variable_in_scope");
-        Some((self.class_def, var_symbol))
+        Some((class_def, var_symbol))
+    }
+
+    /// If `var_name` is a public variable visible at `pos`, return its owning routine symbol id and
+    /// the variable's global symbol id.
+    pub fn routine_pub_variable_in_scope(
+        &self,
+        pos: Point,
+        var_name: &str,
+    ) -> Option<(RoutineGlobalSymbolId, VariableGlobalSymbolId)> {
+        start_of_function("Scope", "routine_pub_variable_in_scope");
+        let Some(scope) = self.get_scope(pos) else {
+            generic_exit_statements("Scope", "routine_pub_variable_in_scope");
+            return None;
+        };
+
+        let Some(var_symbol) = scope.get_pub_variable_symbol(var_name) else {
+            generic_exit_statements("Scope", "routine_pub_variable_in_scope");
+            return None;
+        };
+        let Some(routine_def) = self.routine_def else {
+            generic_exit_statements("Scope", "routine_pub_variable_in_scope");
+            return None;
+        };
+
+        successful_exit("Scope", "routine_pub_variable_in_scope");
+        Some((routine_def, var_symbol))
     }
 
     /// Look up a private method symbol by name.
@@ -205,13 +272,21 @@ impl ScopeTree {
         }
     }
 
+    pub fn get_private_procedure_symbol(&self, name: &str) -> Option<&ProcedureSymbol> {
+        self.private_procedure_defs.get(name)
+    }
+
+    pub fn get_private_subroutine_symbol(&self, name: &str) -> Option<&SubroutineSymbol> {
+        self.private_subroutine_defs.get(name)
+    }
+
     /// Add a new child scope to `parent`, returning the new `ScopeId`.
     pub fn add_scope(
         &mut self,
         start: Point,
         end: Point,
         parent: ScopeId,
-        is_new_scope: bool,
+        _is_new_scope: bool,
     ) -> ScopeId {
         start_of_function("Scope", "add_scope");
         let scope_id = ScopeId(self.next_scope_id);
@@ -244,6 +319,28 @@ impl ScopeTree {
         };
         self.private_method_defs.insert(name, method_symbol);
         successful_exit("Scope", "new_method_symbol");
+    }
+
+    /// Register a private procedure definition symbol in this document.
+    pub fn new_procedure_symbol(&mut self, name: String, range: Range) {
+        start_of_function("Scope", "new_procedure_symbol");
+        let procedure_symbol = ProcedureSymbol {
+            name: name.clone(),
+            location: range,
+        };
+        self.private_procedure_defs.insert(name, procedure_symbol);
+        successful_exit("Scope", "new_procedure_symbol");
+    }
+
+    /// Register a private subroutine definition symbol in this document.
+    pub fn new_subroutine_symbol(&mut self, name: String, range: Range) {
+        start_of_function("Scope", "new_subroutine_symbol");
+        let subroutine_symbol = SubroutineSymbol {
+            name: name.clone(),
+            location: range,
+        };
+        self.private_subroutine_defs.insert(name, subroutine_symbol);
+        successful_exit("Scope", "new_subroutine_symbol");
     }
 
     /// Define a private variable symbol in the scope that contains `range.start_point`.

@@ -1,7 +1,8 @@
 use crate::common::{
     build_method_calls, build_method_calls_from_unresolved, find_class_definition,
-    generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
-    get_node_children, get_string_at_byte_range, initial_build_scope_tree,
+    find_routine_definition, generic_exit_statements, generic_skipping_statements,
+    get_class_name_from_root, get_node_children, get_routine_name_from_root,
+    get_string_at_byte_range, initial_build_routine_scope_tree, initial_build_scope_tree,
     print_statements_exit_method_overrides_fn, start_of_function, successful_exit,
 };
 use crate::config::Config;
@@ -12,10 +13,13 @@ use crate::local_semantic::LocalSemanticModel;
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
     Class, ClassId, FileType, Language, LocalSemanticModelId, Oref, PrivateMethodId,
-    PublicMethodId, PublicMethodRef, VarType, Variable,
+    PrivateProcedureId, PrivateSubroutineId, PublicMethodId, PublicMethodRef, PublicProcedureId,
+    PublicSubroutineId, Routine, RoutineId, VarType, Variable,
 };
+use crate::routine::{refactor_old_dotted_do_commands, subroutine_body_nodes};
 use crate::scope_structures::{
-    ClassGlobalSymbolId, MethodGlobalSymbol, MethodGlobalSymbolId, VariableGlobalSymbolId,
+    ClassGlobalSymbolId, MethodGlobalSymbol, MethodGlobalSymbolId, ProcedureGlobalSymbolId,
+    RoutineGlobalSymbolId, SubroutineGlobalSymbolId, VariableGlobalSymbolId,
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
@@ -24,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use tower_lsp::lsp_types::Url;
 use tree_sitter::{Node, Parser, Point, Range, Tree};
-use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT_UDL;
 use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 
 pub struct WorkspaceParsers {
@@ -79,14 +83,26 @@ pub struct ProjectData {
     pub global_semantic_model: GlobalSemanticModel,
     /// Maps class name -> ClassId(index) for each class in this workspace.
     pub classes: HashMap<String, ClassId>,
+    /// Maps routine name -> RoutineId(index) for each routine in this workspace.
+    pub routines: HashMap<String, RoutineId>,
     /// Maps Oref Name -> another hashmap which maps Class name -> a list of VariableGlobalSymbolId for that oref (as oref definitions are all variable definitions as well).
     pub pub_oref_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
+    /// Maps Oref Name -> another hashmap which maps Routine name -> a list of VariableGlobalSymbolId for that oref.
+    pub routine_pub_oref_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
     /// Maps class name -> ClassGlobalSymbolId(Index) for each class in this workspace.
     pub class_defs: HashMap<String, ClassGlobalSymbolId>,
+    /// Maps routine name -> RoutineGlobalSymbolId(Index) for each routine in this workspace.
+    pub routine_defs: HashMap<String, RoutineGlobalSymbolId>,
     /// Maps Class Name -> another hashmap which maps Method Name -> MethodGlobalSymbolId for all public methods
     pub pub_method_defs: HashMap<String, HashMap<String, MethodGlobalSymbolId>>,
+    /// Maps Routine Name -> another hashmap which maps Procedure Name -> ProcedureGlobalSymbolId for all public procedures.
+    pub pub_procedure_defs: HashMap<String, HashMap<String, ProcedureGlobalSymbolId>>,
+    /// Maps Routine Name -> another hashmap which maps Subroutine Name -> SubroutineGlobalSymbolId for all public subroutines.
+    pub pub_subroutine_defs: HashMap<String, HashMap<String, SubroutineGlobalSymbolId>>,
     /// Maps Var Name -> another hashmap which maps Class name -> a list of VariableGlobalSymbolId for that variable.
     pub pub_var_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
+    /// Maps Var Name -> another hashmap which maps Routine name -> a list of VariableGlobalSymbolId for that variable.
+    pub routine_pub_var_defs: HashMap<String, HashMap<String, Vec<VariableGlobalSymbolId>>>,
     /// Holds the OverrideIndex for the workspace.
     pub override_index: OverrideIndex,
     /// Stores resolved dependency summaries keyed by class id.
@@ -124,13 +140,29 @@ impl ProjectData {
         let curr_version = document.version.unwrap_or(0);
         let current_text = document.content.clone();
         let curr_tree = document.tree.clone();
-        // successful_exit("ProjectData", "get_document_info");
         Some((
             document.file_type.clone(),
             current_text,
             curr_version,
             curr_tree,
         ))
+    }
+
+    pub fn get_document_from_routine_name(&self, routine_name: String) -> Option<(FileType, String, i32, Tree)> {
+        for document in self.documents.values() {
+            if document.routine_name == Some(routine_name.clone()) {
+                let curr_version = document.version.unwrap_or(0);
+                let current_text = document.content.clone();
+                let curr_tree = document.tree.clone();
+                return Some((
+                    document.file_type.clone(),
+                    current_text,
+                    curr_version,
+                    curr_tree,
+                ));
+            }
+        }
+        None
     }
 
     /// Add a document only if it is not already present.
@@ -141,7 +173,8 @@ impl ProjectData {
         code: String,
         tree: Tree,
         filetype: FileType,
-        class_name: String,
+        class_name: Option<String>,
+        routine_name: Option<String>,
         version: Option<i32>,
     ) -> bool {
         start_of_function("ProjectData", "add_document_if_absent");
@@ -150,9 +183,48 @@ impl ProjectData {
             successful_exit("ProjectData", "add_document_if_absent");
             return true;
         }
-        self.add_document(url, code, tree, filetype, class_name, version);
+        self.add_document(url, code, tree, filetype, class_name, routine_name, version);
         successful_exit("ProjectData", "add_document_if_absent");
         false
+    }
+
+    pub fn refactor(&mut self) {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
+            .expect("Error loading ObjectScript routine grammar");
+
+        let routine_urls: Vec<Url> = self
+            .documents
+            .iter()
+            .filter_map(|(url, document)| {
+                (document.file_type == FileType::Routine).then_some(url.clone())
+            })
+            .collect();
+
+        for url in routine_urls {
+            let (original_content, version, routine_name) = {
+                let Some(document) = self.get_document(&url) else {
+                    continue;
+                };
+                (
+                    document.content.clone(),
+                    document.version.unwrap_or(0),
+                    document.routine_name.clone(),
+                )
+            };
+            let updated_content = refactor_old_dotted_do_commands(&original_content);
+
+            let Some(tree) = parser.parse(updated_content.as_str(), None) else {
+                eprintln!(
+                    "Error parsing updated document for routine: {:?}",
+                    routine_name
+                );
+                continue;
+            };
+
+            self.update_document(url, tree, FileType::Routine, version, &updated_content);
+        }
     }
 
     /// Parse and register a new document, initializing semantic + symbol state for `.cls` files.
@@ -172,11 +244,154 @@ impl ProjectData {
         code: String,
         tree: Tree,
         filetype: FileType,
-        class_name: String,
+        class_name: Option<String>,
+        routine_name: Option<String>,
         version: Option<i32>,
     ) {
+        if filetype == FileType::Routine {
+            start_of_function("ProjectData", "add_document");
+            let Some(routine_name) = routine_name else {
+                eprintln!(
+                    "Warning: missing routine name while adding routine document for: {}",
+                    url.path()
+                );
+                generic_exit_statements("ProjectData", "add_document");
+                return;
+            };
+
+            let routine_range = find_routine_definition(tree.root_node())
+                .map(|node| node.range())
+                .unwrap_or_else(|| tree.root_node().range());
+            let content = code.as_str();
+            let mut local_semantic_model = LocalSemanticModel::new();
+            let mut gsm_procedures = Vec::new();
+            let mut gsm_subroutines = Vec::new();
+            let mut routine = Routine::new(routine_name.clone());
+            let (procedures, subroutines) = routine.initial_build(tree.root_node(), content);
+            let routine_symbol_id = self.global_semantic_model.new_routine_symbol(
+                routine_name.clone(),
+                routine_range,
+                url.clone(),
+            );
+            let scope_tree = initial_build_routine_scope_tree(tree.clone(), routine_symbol_id);
+            let mut document = Document::new(
+                code,
+                tree,
+                filetype,
+                None,
+                Some(routine_name.clone()),
+                scope_tree,
+                version,
+            );
+
+            for (procedure, range) in procedures {
+                let procedure_name = procedure.name.clone();
+                if procedure.is_public {
+                    let procedure_id = PublicProcedureId(gsm_procedures.len());
+                    gsm_procedures.push(procedure);
+                    routine
+                        .public_procedures
+                        .insert(procedure_name.clone(), procedure_id);
+                    let Some(procedure_symbol_id) =
+                        self.global_semantic_model.new_procedure_symbol(
+                            procedure_name.clone(),
+                            range,
+                            url.clone(),
+                            routine_symbol_id,
+                        )
+                    else {
+                        generic_skipping_statements(
+                            "add_document",
+                            procedure_name.as_str(),
+                            "Procedure Symbol Named",
+                        );
+                        continue;
+                    };
+                    self.pub_procedure_defs
+                        .entry(routine_name.clone())
+                        .or_insert_with(HashMap::new)
+                        .insert(procedure_name.clone(), procedure_symbol_id);
+                } else {
+                    let procedure_id = local_semantic_model.new_procedure(procedure);
+                    routine
+                        .private_procedures
+                        .insert(procedure_name.clone(), procedure_id);
+                    document
+                        .scope_tree
+                        .new_procedure_symbol(procedure_name.clone(), range);
+                }
+            }
+
+            for (subroutine, range) in subroutines {
+                let subroutine_name = subroutine.name.clone();
+                if subroutine.is_public {
+                    let subroutine_id = PublicSubroutineId(gsm_subroutines.len());
+                    gsm_subroutines.push(subroutine);
+                    routine
+                        .public_subroutines
+                        .insert(subroutine_name.clone(), subroutine_id);
+                    let Some(subroutine_symbol_id) =
+                        self.global_semantic_model.new_subroutine_symbol(
+                            subroutine_name.clone(),
+                            range,
+                            url.clone(),
+                            routine_symbol_id,
+                        )
+                    else {
+                        generic_skipping_statements(
+                            "add_document",
+                            subroutine_name.as_str(),
+                            "Subroutine Symbol Named",
+                        );
+                        continue;
+                    };
+                    self.pub_subroutine_defs
+                        .entry(routine_name.clone())
+                        .or_insert_with(HashMap::new)
+                        .insert(subroutine_name.clone(), subroutine_symbol_id);
+                } else {
+                    let subroutine_id = local_semantic_model.new_subroutine(subroutine);
+                    routine
+                        .private_subroutines
+                        .insert(subroutine_name.clone(), subroutine_id);
+                    document
+                        .scope_tree
+                        .new_subroutine_symbol(subroutine_name.clone(), range);
+                }
+            }
+
+            let routine_id = self.global_semantic_model.new_routine(routine);
+            for procedure in gsm_procedures {
+                self.global_semantic_model
+                    .new_procedure(procedure, routine_id);
+            }
+            for subroutine in gsm_subroutines {
+                self.global_semantic_model
+                    .new_subroutine(subroutine, routine_id);
+            }
+
+            self.routines.insert(routine_name.clone(), routine_id);
+            let local_semantic_id = self
+                .global_semantic_model
+                .new_local_semantic(local_semantic_model);
+            document.local_semantic_model_id = Some(local_semantic_id);
+            document.routine_id = Some(routine_id);
+            self.documents.insert(url.clone(), document);
+            self.routine_defs
+                .insert(routine_name.clone(), routine_symbol_id);
+            successful_exit("ProjectData", "add_document");
+            return;
+        }
         if matches!(filetype.clone(), FileType::Cls) {
             start_of_function("ProjectData", "add_document");
+            let Some(class_name) = class_name else {
+                eprintln!(
+                    "Warning: missing class name while adding cls document for url: {}",
+                    url.path()
+                );
+                generic_exit_statements("ProjectData", "add_document");
+                return;
+            };
             let Some(node) = find_class_definition(tree.root_node()) else {
                 generic_exit_statements("ProjectData", "add_document");
                 return;
@@ -199,7 +414,8 @@ impl ProjectData {
                 code,
                 tree,
                 filetype,
-                class_name.clone(),
+                Some(class_name.clone()),
+                None,
                 scope_tree,
                 version,
             );
@@ -284,6 +500,107 @@ impl ProjectData {
         content: &str,
     ) {
         start_of_function("ProjectData", "update_document");
+        if file_type == FileType::Routine {
+            let Some(routine_name) = get_routine_name_from_root(content, tree.root_node()) else {
+                eprintln!(
+                    "Warning: Failed to get routine name from root node for file with content: {:?}",
+                    content
+                );
+                generic_exit_statements("ProjectData", "update_document");
+                return;
+            };
+
+            let (routine_symbol_id, routine_id, local_semantic_id, old_routine_name) = {
+                let Some(doc) = self.get_document(&url) else {
+                    generic_exit_statements("ProjectData", "update_document");
+                    return;
+                };
+                let Some(routine_id) = doc.routine_id else {
+                    generic_exit_statements("ProjectData", "update_document");
+                    return;
+                };
+                let Some(local_semantic_model_id) = doc.local_semantic_model_id else {
+                    generic_exit_statements("ProjectData", "update_document");
+                    return;
+                };
+                let Some(old_routine_name) = doc.routine_name.clone() else {
+                    generic_exit_statements("ProjectData", "update_document");
+                    return;
+                };
+                let Some(routine_symbol_id) = doc.scope_tree.routine_def else {
+                    generic_exit_statements("ProjectData", "update_document");
+                    return;
+                };
+                (
+                    routine_symbol_id,
+                    routine_id,
+                    local_semantic_model_id,
+                    old_routine_name,
+                )
+            };
+
+            {
+                let Some(doc) = self.get_document_mut(&url) else {
+                    generic_exit_statements("ProjectData", "update_document");
+                    return;
+                };
+                doc.scope_tree = initial_build_routine_scope_tree(tree.clone(), routine_symbol_id);
+            }
+
+            self.global_semantic_model
+                .remove_routine_document_symbols(routine_symbol_id);
+            self.global_semantic_model.reset_routine_doc_semantics(
+                routine_id,
+                routine_name.clone(),
+                local_semantic_id,
+            );
+
+            self.routine_defs.remove(&old_routine_name);
+            self.pub_procedure_defs.remove(&old_routine_name);
+            self.pub_subroutine_defs.remove(&old_routine_name);
+            self.routines.remove(&old_routine_name);
+
+            self.routines.insert(routine_name.clone(), routine_id);
+            self.routine_defs
+                .insert(routine_name.clone(), routine_symbol_id);
+
+            for (_, routine_map) in &mut self.routine_pub_var_defs {
+                routine_map.remove(&old_routine_name);
+            }
+            for (_, routine_map) in &mut self.routine_pub_oref_defs {
+                routine_map.remove(&old_routine_name);
+            }
+
+            self.rebuild_routine_semantics(
+                url.clone(),
+                tree.root_node(),
+                content,
+                routine_id,
+                routine_symbol_id,
+                local_semantic_id,
+                routine_name.clone(),
+                file_type.clone(),
+            );
+
+            {
+                let Some(document) = self.get_document_mut(&url) else {
+                    generic_exit_statements("ProjectData", "update_document");
+                    return;
+                };
+                document.version = Some(version);
+                document.file_type = file_type;
+                document.tree = tree;
+                document.content = content.to_string();
+                document.class_name = None;
+                document.routine_name = Some(routine_name);
+                document.class_id = None;
+                document.routine_id = Some(routine_id);
+            }
+
+            self.build_inheritance_and_variables(Some(url), Vec::new());
+            successful_exit("ProjectData", "update_document");
+            return;
+        }
         // println!("---------------------------------");
         // println!("Before Update:");
         // println!("---------------------------------");
@@ -318,11 +635,27 @@ impl ProjectData {
                 generic_exit_statements("ProjectData", "update_document");
                 return;
             };
+            let Some(old_class_name) = doc.class_name.clone() else {
+                eprintln!(
+                    "Error: Cannot update cls document without class name for url: {}",
+                    url.path()
+                );
+                generic_exit_statements("ProjectData", "update_document");
+                return;
+            };
+            let Some(class_symbol_id) = doc.scope_tree.class_def else {
+                eprintln!(
+                    "Error: Cannot update cls document without class symbol id for url: {}",
+                    url.path()
+                );
+                generic_exit_statements("ProjectData", "update_document");
+                return;
+            };
             (
-                doc.scope_tree.class_def,
+                class_symbol_id,
                 class_id,
                 local_semantic_model_id,
-                doc.class_name.clone(),
+                old_class_name,
             )
         };
 
@@ -398,7 +731,9 @@ impl ProjectData {
             document.file_type = file_type;
             document.tree = tree;
             document.content = content.to_string();
-            document.class_name = class_name;
+            document.class_name = Some(class_name);
+            document.routine_name = None;
+            document.routine_id = None;
         }
 
         // Recompute inheritance/override/calls/vars
@@ -527,6 +862,162 @@ impl ProjectData {
         successful_exit("ProjectData", "rebuild_semantics");
     }
 
+    pub fn rebuild_routine_semantics(
+        &mut self,
+        url: Url,
+        node: Node,
+        content: &str,
+        routine_id: RoutineId,
+        routine_symbol_id: RoutineGlobalSymbolId,
+        local_semantic_model_id: LocalSemanticModelId,
+        routine_name: String,
+        file_type: FileType,
+    ) {
+        start_of_function("ProjectData", "rebuild_routine_semantics");
+        if file_type != FileType::Routine {
+            generic_exit_statements("ProjectData", "rebuild_routine_semantics");
+            return;
+        }
+
+        let mut gsm_procedures = Vec::new();
+        let mut gsm_subroutines = Vec::new();
+        let mut lsm_procedures = Vec::new();
+        let mut lsm_subroutines = Vec::new();
+        let mut routine = Routine::new(routine_name.clone());
+        let (procedures, subroutines) = routine.initial_build(node, content);
+
+        let routine_range = find_routine_definition(node)
+            .map(|routine_definition| routine_definition.range())
+            .unwrap_or_else(|| node.range());
+        self.global_semantic_model.update_routine_symbol(
+            routine_name.clone(),
+            routine_range,
+            url.clone(),
+            routine_symbol_id,
+        );
+
+        for (procedure, range) in procedures {
+            let procedure_name = procedure.name.clone();
+            if procedure.is_public {
+                let procedure_id = PublicProcedureId(gsm_procedures.len());
+                gsm_procedures.push(procedure);
+                let Some(procedure_symbol_id) = self.global_semantic_model.new_procedure_symbol(
+                    procedure_name.clone(),
+                    range,
+                    url.clone(),
+                    routine_symbol_id,
+                ) else {
+                    generic_skipping_statements(
+                        "rebuild_routine_semantics",
+                        procedure_name.as_str(),
+                        "Procedure Symbol",
+                    );
+                    continue;
+                };
+                self.pub_procedure_defs
+                    .entry(routine_name.clone())
+                    .or_insert_with(HashMap::new)
+                    .insert(procedure_name.clone(), procedure_symbol_id);
+                routine
+                    .public_procedures
+                    .insert(procedure_name.clone(), procedure_id);
+            } else {
+                let procedure_id = PrivateProcedureId(lsm_procedures.len());
+                lsm_procedures.push(procedure);
+                routine
+                    .private_procedures
+                    .insert(procedure_name.clone(), procedure_id);
+                let Some(document) = self.get_document_mut(&url) else {
+                    generic_exit_statements("ProjectData", "rebuild_routine_semantics");
+                    return;
+                };
+                document
+                    .scope_tree
+                    .new_procedure_symbol(procedure_name.clone(), range);
+            }
+        }
+
+        for (subroutine, range) in subroutines {
+            let subroutine_name = subroutine.name.clone();
+            if subroutine.is_public {
+                let subroutine_id = PublicSubroutineId(gsm_subroutines.len());
+                gsm_subroutines.push(subroutine);
+                let Some(subroutine_symbol_id) = self.global_semantic_model.new_subroutine_symbol(
+                    subroutine_name.clone(),
+                    range,
+                    url.clone(),
+                    routine_symbol_id,
+                ) else {
+                    generic_skipping_statements(
+                        "rebuild_routine_semantics",
+                        subroutine_name.as_str(),
+                        "Subroutine Symbol",
+                    );
+                    continue;
+                };
+                self.pub_subroutine_defs
+                    .entry(routine_name.clone())
+                    .or_insert_with(HashMap::new)
+                    .insert(subroutine_name.clone(), subroutine_symbol_id);
+                routine
+                    .public_subroutines
+                    .insert(subroutine_name.clone(), subroutine_id);
+            } else {
+                let subroutine_id = PrivateSubroutineId(lsm_subroutines.len());
+                lsm_subroutines.push(subroutine);
+                routine
+                    .private_subroutines
+                    .insert(subroutine_name.clone(), subroutine_id);
+                let Some(document) = self.get_document_mut(&url) else {
+                    generic_exit_statements("ProjectData", "rebuild_routine_semantics");
+                    return;
+                };
+                document
+                    .scope_tree
+                    .new_subroutine_symbol(subroutine_name.clone(), range);
+            }
+        }
+
+        if let Some(slot) = self.global_semantic_model.routines.get_mut(routine_id.0) {
+            *slot = routine;
+        } else {
+            generic_exit_statements("ProjectData", "rebuild_routine_semantics");
+            return;
+        }
+
+        for procedure in gsm_procedures {
+            self.global_semantic_model
+                .new_procedure(procedure, routine_id);
+        }
+        for subroutine in gsm_subroutines {
+            self.global_semantic_model
+                .new_subroutine(subroutine, routine_id);
+        }
+
+        let Some(local_semantic_model) = self
+            .global_semantic_model
+            .get_local_semantic_mut(local_semantic_model_id)
+        else {
+            generic_exit_statements("ProjectData", "rebuild_routine_semantics");
+            return;
+        };
+        for procedure in lsm_procedures {
+            local_semantic_model.new_procedure(procedure);
+        }
+        for subroutine in lsm_subroutines {
+            local_semantic_model.new_subroutine(subroutine);
+        }
+        local_semantic_model.active = true;
+
+        let Some(doc) = self.get_document_mut(&url) else {
+            generic_exit_statements("ProjectData", "rebuild_routine_semantics");
+            return;
+        };
+        doc.local_semantic_model_id = Some(local_semantic_model_id);
+        doc.routine_id = Some(routine_id);
+        successful_exit("ProjectData", "rebuild_routine_semantics");
+    }
+
     /// Compute imports, inheritance, override resolution, call sites, and variable symbols.
     ///
     /// If `only` is provided, only that document is scanned for import/extends changes; the
@@ -534,32 +1025,42 @@ impl ProjectData {
     /// recomputed for all classes in the semantic model.
     pub fn build_inheritance_and_variables(&mut self, only: Option<Url>, exclude: Vec<Url>) {
         start_of_function("ProjectData", "build_inheritance_and_variables");
+        let only_for_routines = only.clone();
+        let exclude_for_routines = exclude.clone();
         let mut indices_to_exclude = Vec::new();
         // Which documents should update imports/extends?
         if let Some(url) = only {
-            self.recompute_imports_for_url(&url);
-            self.recompute_extends_for_url(&url);
             if exclude.contains(&url) {
                 eprintln!("Error: Url specified as only one to change is also included in the exclude field.");
                 generic_exit_statements("ProjectData", "build_inheritance_and_variables");
                 return;
             }
-            let Some(document) = self.documents.get(&url) else {
+            let Some((document_file_type, document_class_id)) = self
+                .documents
+                .get(&url)
+                .map(|document| (document.file_type.clone(), document.class_id))
+            else {
                 eprintln!("Error: Failed to get document for url {:?}", url.path());
                 generic_exit_statements("ProjectData", "build_inheritance_and_variables");
                 return;
             };
-            let Some(index) = document.class_id else {
-                eprintln!(
-                    "Error: Failed to get class id from document. {:?}",
-                    url.path()
-                );
-                generic_exit_statements("ProjectData", "build_inheritance_and_variables");
-                return;
-            };
-            indices_to_exclude = (0..self.global_semantic_model.classes.len())
-                .filter(|&i| i != index.0)
-                .collect();
+            if document_file_type == FileType::Cls {
+                self.recompute_imports_for_url(&url);
+                self.recompute_extends_for_url(&url);
+                let Some(index) = document_class_id else {
+                    eprintln!(
+                        "Error: Failed to get class id from document. {:?}",
+                        url.path()
+                    );
+                    generic_exit_statements("ProjectData", "build_inheritance_and_variables");
+                    return;
+                };
+                indices_to_exclude = (0..self.global_semantic_model.classes.len())
+                    .filter(|&i| i != index.0)
+                    .collect();
+            } else {
+                indices_to_exclude = (0..self.global_semantic_model.classes.len()).collect();
+            }
         } else {
             let urls: Vec<Url> = self
                 .documents
@@ -569,8 +1070,15 @@ impl ProjectData {
                 .filter(|url| !exclude.contains(url))
                 .collect();
             for url in &urls {
-                self.recompute_imports_for_url(url);
-                self.recompute_extends_for_url(url);
+                if self
+                    .documents
+                    .get(url)
+                    .map(|document| document.file_type == FileType::Cls)
+                    .unwrap_or(false)
+                {
+                    self.recompute_imports_for_url(url);
+                    self.recompute_extends_for_url(url);
+                }
             }
             for url in &exclude {
                 let Some(document) = self.documents.get(url) else {
@@ -582,11 +1090,17 @@ impl ProjectData {
                     );
                     continue;
                 };
+                if document.file_type != FileType::Cls {
+                    continue;
+                }
                 let Some(index) = document.class_id else {
                     eprintln!("Error: Tried to exclude class from being rebuilt. Failed to get class id from document. {:?}", url.path());
                     generic_skipping_statements(
                         "build_inheritance_and_variables",
-                        document.class_name.as_str(),
+                        document
+                            .class_name
+                            .as_deref()
+                            .unwrap_or("<non-cls-document>"),
                         "document",
                     );
                     continue;
@@ -1338,7 +1852,826 @@ impl ProjectData {
             }
         }
         self.rebuild_dependency_trackers();
+        self.build_routine_variables(only_for_routines, exclude_for_routines);
         successful_exit("ProjectData", "build_inheritance_and_variables");
+    }
+
+    fn build_routine_variables(&mut self, only: Option<Url>, exclude: Vec<Url>) {
+        start_of_function("ProjectData", "build_routine_variables");
+        let urls: Vec<Url> = if let Some(url) = only {
+            if exclude.contains(&url) {
+                Vec::new()
+            } else if self
+                .documents
+                .get(&url)
+                .map(|document| document.file_type == FileType::Routine)
+                .unwrap_or(false)
+            {
+                vec![url]
+            } else {
+                Vec::new()
+            }
+        } else {
+            self.documents
+                .iter()
+                .filter_map(|(url, document)| {
+                    if document.file_type == FileType::Routine && !exclude.contains(url) {
+                        Some(url.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+
+        let classes_map = self.classes.clone();
+        let idx = self.override_index.clone();
+
+        for url in urls {
+            let (
+                routine_name,
+                routine_id,
+                routine_symbol_id,
+                local_semantic_id,
+                content,
+                tree,
+                scope_tree_snapshot,
+                public_procedure_ids,
+                private_procedure_ids,
+                public_subroutine_ids,
+                private_subroutine_ids,
+            ) = {
+                let Some(document) = self.get_document(&url) else {
+                    continue;
+                };
+                let Some(routine_id) = document.routine_id else {
+                    continue;
+                };
+                let Some(routine_symbol_id) = document.scope_tree.routine_def else {
+                    continue;
+                };
+                let Some(local_semantic_id) = document.local_semantic_model_id else {
+                    continue;
+                };
+                let Some(routine_name) = document.routine_name.clone() else {
+                    continue;
+                };
+                let Some(routine) = self.global_semantic_model.get_routine(routine_id.0) else {
+                    continue;
+                };
+                (
+                    routine_name,
+                    routine_id,
+                    routine_symbol_id,
+                    local_semantic_id,
+                    document.content.clone(),
+                    document.tree.clone(),
+                    document.scope_tree.clone(),
+                    routine
+                        .public_procedures
+                        .values()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    routine
+                        .private_procedures
+                        .values()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    routine
+                        .public_subroutines
+                        .values()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    routine
+                        .private_subroutines
+                        .values()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                )
+            };
+
+            let Some(routine) = self
+                .global_semantic_model
+                .get_mut_routine(routine_id, routine_name.as_str())
+            else {
+                continue;
+            };
+            routine.method_calls.clear();
+
+            let content = content.as_str();
+
+            for public_procedure_id in public_procedure_ids {
+                let (procedure_name, loc) = {
+                    let Some(procedure) = self.global_semantic_model.get_procedure(
+                        routine_id,
+                        routine_name.as_str(),
+                        public_procedure_id.0,
+                    ) else {
+                        continue;
+                    };
+                    let Some(sym_id) = self
+                        .pub_procedure_defs
+                        .get(&routine_name)
+                        .and_then(|defs| defs.get(&procedure.name))
+                        .copied()
+                    else {
+                        continue;
+                    };
+                    let Some(symbol) = self.global_semantic_model.get_procedure_symbol(
+                        routine_symbol_id,
+                        routine_name.as_str(),
+                        sym_id.0,
+                    ) else {
+                        continue;
+                    };
+                    (procedure.name.clone(), symbol.location)
+                };
+
+                let Some(procedure_node) = tree
+                    .root_node()
+                    .named_descendant_for_byte_range(loc.start_byte, loc.end_byte)
+                else {
+                    continue;
+                };
+
+                let calls = build_method_calls(&routine_name, procedure_node, content);
+                let new_sites = build_method_calls_from_unresolved(
+                    classes_map.clone(),
+                    idx.clone(),
+                    calls,
+                    procedure_name.clone(),
+                );
+                if let Some(routine) = self
+                    .global_semantic_model
+                    .get_mut_routine(routine_id, routine_name.as_str())
+                {
+                    routine.method_calls.extend(new_sites);
+                }
+
+                let var_results = {
+                    let Some(procedure) = self.global_semantic_model.get_procedure(
+                        routine_id,
+                        routine_name.as_str(),
+                        public_procedure_id.0,
+                    ) else {
+                        continue;
+                    };
+                    procedure.build_procedure_variables_and_ref(procedure_node, content)
+                };
+
+                for (variable, variable_range, refs_to_other_vars, refs_to_other_methods) in
+                    var_results
+                {
+                    let var_name = variable.name.clone();
+                    let var_is_public = variable.is_public;
+                    let var_is_oref = variable.is_oref;
+                    let oref = if var_is_oref {
+                        let oref_class_name = refs_to_other_methods
+                            .iter()
+                            .find(|(_, method_name)| method_name.eq_ignore_ascii_case("%new"))
+                            .map(|(class_name, _)| class_name.clone());
+                        oref_class_name.map(|class_name| Oref {
+                            name: var_name.clone(),
+                            class_id: self.classes.get(&class_name).copied(),
+                            class_name,
+                        })
+                    } else {
+                        None
+                    };
+
+                    if refs_to_other_vars.contains(&var_name) {
+                        continue;
+                    }
+
+                    if var_is_public {
+                        let var_id = self
+                            .global_semantic_model
+                            .new_routine_variable(variable, &routine_id);
+                        if let Some(procedure) = self.global_semantic_model.get_mut_procedure(
+                            routine_id,
+                            routine_name.as_str(),
+                            public_procedure_id.0,
+                        ) {
+                            procedure.public_variables.insert(var_name.clone(), var_id);
+                        }
+                        let Some(symbol_id) =
+                            self.global_semantic_model.new_routine_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                url.clone(),
+                                refs_to_other_vars.clone(),
+                                routine_symbol_id,
+                            )
+                        else {
+                            continue;
+                        };
+                        if let Some(document) = self.get_document_mut(&url) {
+                            document.scope_tree.new_public_var_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                symbol_id,
+                            );
+                        }
+                        self.routine_pub_var_defs
+                            .entry(var_name.clone())
+                            .or_insert_with(HashMap::new)
+                            .entry(routine_name.clone())
+                            .or_insert_with(Vec::new)
+                            .push(symbol_id);
+                        if var_is_oref {
+                            self.routine_pub_oref_defs
+                                .entry(var_name.clone())
+                                .or_insert_with(HashMap::new)
+                                .entry(routine_name.clone())
+                                .or_insert_with(Vec::new)
+                                .push(symbol_id);
+                            if let Some(oref) = oref.clone() {
+                                self.global_semantic_model
+                                    .new_routine_oref(oref, &routine_id);
+                            }
+                        }
+                    } else {
+                        let var_id = {
+                            let Some(lsm) = self
+                                .global_semantic_model
+                                .get_local_semantic_mut(local_semantic_id)
+                            else {
+                                continue;
+                            };
+                            lsm.new_variable(variable)
+                        };
+                        if let Some(procedure) = self.global_semantic_model.get_mut_procedure(
+                            routine_id,
+                            routine_name.as_str(),
+                            public_procedure_id.0,
+                        ) {
+                            procedure.private_variables.insert(var_name.clone(), var_id);
+                        }
+                        if let Some(document) = self.get_document_mut(&url) {
+                            let private_symbol_id = document.scope_tree.new_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                refs_to_other_vars,
+                            );
+                            if var_is_oref {
+                                if let Some(sym_id) = private_symbol_id {
+                                    let _ = document.scope_tree.new_private_oref_symbol(
+                                        var_name.clone(),
+                                        variable_range,
+                                        sym_id,
+                                    );
+                                }
+                            }
+                        }
+                        if var_is_oref {
+                            if let Some(oref) = oref {
+                                if let Some(lsm) = self
+                                    .global_semantic_model
+                                    .get_local_semantic_mut(local_semantic_id)
+                                {
+                                    lsm.new_oref(oref);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for private_procedure_id in private_procedure_ids {
+                let (procedure_name, loc) = {
+                    let Some(lsm) = self
+                        .global_semantic_model
+                        .get_local_semantic(local_semantic_id)
+                    else {
+                        continue;
+                    };
+                    let Some(procedure) = lsm.get_procedure(private_procedure_id.0) else {
+                        continue;
+                    };
+                    let Some(sym) =
+                        scope_tree_snapshot.get_private_procedure_symbol(procedure.name.as_str())
+                    else {
+                        continue;
+                    };
+                    (procedure.name.clone(), sym.location)
+                };
+
+                let Some(procedure_node) = tree
+                    .root_node()
+                    .named_descendant_for_byte_range(loc.start_byte, loc.end_byte)
+                else {
+                    continue;
+                };
+
+                let calls = build_method_calls(&routine_name, procedure_node, content);
+                let new_sites = build_method_calls_from_unresolved(
+                    classes_map.clone(),
+                    idx.clone(),
+                    calls,
+                    procedure_name.clone(),
+                );
+                if let Some(routine) = self
+                    .global_semantic_model
+                    .get_mut_routine(routine_id, routine_name.as_str())
+                {
+                    routine.method_calls.extend(new_sites);
+                }
+
+                let var_results = {
+                    let Some(lsm) = self
+                        .global_semantic_model
+                        .get_local_semantic(local_semantic_id)
+                    else {
+                        continue;
+                    };
+                    let Some(procedure) = lsm.get_procedure(private_procedure_id.0) else {
+                        continue;
+                    };
+                    procedure.build_procedure_variables_and_ref(procedure_node, content)
+                };
+
+                for (variable, variable_range, refs_to_other_vars, refs_to_other_methods) in
+                    var_results
+                {
+                    let var_name = variable.name.clone();
+                    let var_is_public = variable.is_public;
+                    let var_is_oref = variable.is_oref;
+                    let oref = if var_is_oref {
+                        let oref_class_name = refs_to_other_methods
+                            .iter()
+                            .find(|(_, method_name)| method_name.eq_ignore_ascii_case("%new"))
+                            .map(|(class_name, _)| class_name.clone());
+                        oref_class_name.map(|class_name| Oref {
+                            name: var_name.clone(),
+                            class_id: self.classes.get(&class_name).copied(),
+                            class_name,
+                        })
+                    } else {
+                        None
+                    };
+
+                    if refs_to_other_vars.contains(&var_name) {
+                        continue;
+                    }
+
+                    if var_is_public {
+                        let var_id = self
+                            .global_semantic_model
+                            .new_routine_variable(variable, &routine_id);
+                        if let Some(lsm) = self
+                            .global_semantic_model
+                            .get_local_semantic_mut(local_semantic_id)
+                        {
+                            if let Some(procedure) = lsm.get_procedure_mut(private_procedure_id.0) {
+                                procedure.public_variables.insert(var_name.clone(), var_id);
+                            }
+                        }
+                        let Some(symbol_id) =
+                            self.global_semantic_model.new_routine_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                url.clone(),
+                                refs_to_other_vars.clone(),
+                                routine_symbol_id,
+                            )
+                        else {
+                            continue;
+                        };
+                        if let Some(document) = self.get_document_mut(&url) {
+                            document.scope_tree.new_public_var_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                symbol_id,
+                            );
+                        }
+                        self.routine_pub_var_defs
+                            .entry(var_name.clone())
+                            .or_insert_with(HashMap::new)
+                            .entry(routine_name.clone())
+                            .or_insert_with(Vec::new)
+                            .push(symbol_id);
+                        if var_is_oref {
+                            self.routine_pub_oref_defs
+                                .entry(var_name.clone())
+                                .or_insert_with(HashMap::new)
+                                .entry(routine_name.clone())
+                                .or_insert_with(Vec::new)
+                                .push(symbol_id);
+                            if let Some(oref) = oref.clone() {
+                                self.global_semantic_model
+                                    .new_routine_oref(oref, &routine_id);
+                            }
+                        }
+                    } else {
+                        let var_id = {
+                            let Some(lsm) = self
+                                .global_semantic_model
+                                .get_local_semantic_mut(local_semantic_id)
+                            else {
+                                continue;
+                            };
+                            lsm.new_variable(variable)
+                        };
+                        if let Some(lsm) = self
+                            .global_semantic_model
+                            .get_local_semantic_mut(local_semantic_id)
+                        {
+                            if let Some(procedure) = lsm.get_procedure_mut(private_procedure_id.0) {
+                                procedure.private_variables.insert(var_name.clone(), var_id);
+                            }
+                        }
+                        if let Some(document) = self.get_document_mut(&url) {
+                            let private_symbol_id = document.scope_tree.new_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                refs_to_other_vars,
+                            );
+                            if var_is_oref {
+                                if let Some(sym_id) = private_symbol_id {
+                                    let _ = document.scope_tree.new_private_oref_symbol(
+                                        var_name.clone(),
+                                        variable_range,
+                                        sym_id,
+                                    );
+                                }
+                            }
+                        }
+                        if var_is_oref {
+                            if let Some(oref) = oref {
+                                if let Some(lsm) = self
+                                    .global_semantic_model
+                                    .get_local_semantic_mut(local_semantic_id)
+                                {
+                                    lsm.new_oref(oref);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for public_subroutine_id in public_subroutine_ids {
+                let (subroutine_name, loc) = {
+                    let Some(subroutine) = self.global_semantic_model.get_subroutine(
+                        routine_id,
+                        routine_name.as_str(),
+                        public_subroutine_id.0,
+                    ) else {
+                        continue;
+                    };
+                    let Some(sym_id) = self
+                        .pub_subroutine_defs
+                        .get(&routine_name)
+                        .and_then(|defs| defs.get(&subroutine.name))
+                        .copied()
+                    else {
+                        continue;
+                    };
+                    let Some(symbol) = self.global_semantic_model.get_subroutine_symbol(
+                        routine_symbol_id,
+                        routine_name.as_str(),
+                        sym_id.0,
+                    ) else {
+                        continue;
+                    };
+                    (subroutine.name.clone(), symbol.location)
+                };
+
+                let body_nodes = subroutine_body_nodes(tree.root_node(), loc);
+                if body_nodes.is_empty() {
+                    continue;
+                }
+
+                let mut unresolved_calls = Vec::new();
+                for body_node in body_nodes.iter().copied() {
+                    unresolved_calls.extend(build_method_calls(&routine_name, body_node, content));
+                }
+                let new_sites = build_method_calls_from_unresolved(
+                    classes_map.clone(),
+                    idx.clone(),
+                    unresolved_calls,
+                    subroutine_name.clone(),
+                );
+                if let Some(routine) = self
+                    .global_semantic_model
+                    .get_mut_routine(routine_id, routine_name.as_str())
+                {
+                    routine.method_calls.extend(new_sites);
+                }
+
+                let var_results = {
+                    let Some(subroutine) = self.global_semantic_model.get_subroutine(
+                        routine_id,
+                        routine_name.as_str(),
+                        public_subroutine_id.0,
+                    ) else {
+                        continue;
+                    };
+                    subroutine.build_subroutine_variables_and_ref(&body_nodes, content)
+                };
+
+                for (variable, variable_range, refs_to_other_vars, refs_to_other_methods) in
+                    var_results
+                {
+                    let var_name = variable.name.clone();
+                    let var_is_public = variable.is_public;
+                    let var_is_oref = variable.is_oref;
+                    let oref = if var_is_oref {
+                        let oref_class_name = refs_to_other_methods
+                            .iter()
+                            .find(|(_, method_name)| method_name.eq_ignore_ascii_case("%new"))
+                            .map(|(class_name, _)| class_name.clone());
+                        oref_class_name.map(|class_name| Oref {
+                            name: var_name.clone(),
+                            class_id: self.classes.get(&class_name).copied(),
+                            class_name,
+                        })
+                    } else {
+                        None
+                    };
+
+                    if refs_to_other_vars.contains(&var_name) {
+                        continue;
+                    }
+
+                    if var_is_public {
+                        let var_id = self
+                            .global_semantic_model
+                            .new_routine_variable(variable, &routine_id);
+                        if let Some(subroutine) = self.global_semantic_model.get_mut_subroutine(
+                            routine_id,
+                            routine_name.as_str(),
+                            public_subroutine_id.0,
+                        ) {
+                            subroutine.public_variables.insert(var_name.clone(), var_id);
+                        }
+                        let Some(symbol_id) =
+                            self.global_semantic_model.new_routine_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                url.clone(),
+                                refs_to_other_vars.clone(),
+                                routine_symbol_id,
+                            )
+                        else {
+                            continue;
+                        };
+                        if let Some(document) = self.get_document_mut(&url) {
+                            document.scope_tree.new_public_var_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                symbol_id,
+                            );
+                        }
+                        self.routine_pub_var_defs
+                            .entry(var_name.clone())
+                            .or_insert_with(HashMap::new)
+                            .entry(routine_name.clone())
+                            .or_insert_with(Vec::new)
+                            .push(symbol_id);
+                        if var_is_oref {
+                            self.routine_pub_oref_defs
+                                .entry(var_name.clone())
+                                .or_insert_with(HashMap::new)
+                                .entry(routine_name.clone())
+                                .or_insert_with(Vec::new)
+                                .push(symbol_id);
+                            if let Some(oref) = oref.clone() {
+                                self.global_semantic_model
+                                    .new_routine_oref(oref, &routine_id);
+                            }
+                        }
+                    } else {
+                        let var_id = {
+                            let Some(lsm) = self
+                                .global_semantic_model
+                                .get_local_semantic_mut(local_semantic_id)
+                            else {
+                                continue;
+                            };
+                            lsm.new_variable(variable)
+                        };
+                        if let Some(subroutine) = self.global_semantic_model.get_mut_subroutine(
+                            routine_id,
+                            routine_name.as_str(),
+                            public_subroutine_id.0,
+                        ) {
+                            subroutine
+                                .private_variables
+                                .insert(var_name.clone(), var_id);
+                        }
+                        if let Some(document) = self.get_document_mut(&url) {
+                            let private_symbol_id = document.scope_tree.new_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                refs_to_other_vars,
+                            );
+                            if var_is_oref {
+                                if let Some(sym_id) = private_symbol_id {
+                                    let _ = document.scope_tree.new_private_oref_symbol(
+                                        var_name.clone(),
+                                        variable_range,
+                                        sym_id,
+                                    );
+                                }
+                            }
+                        }
+                        if var_is_oref {
+                            if let Some(oref) = oref {
+                                if let Some(lsm) = self
+                                    .global_semantic_model
+                                    .get_local_semantic_mut(local_semantic_id)
+                                {
+                                    lsm.new_oref(oref);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for private_subroutine_id in private_subroutine_ids {
+                let (subroutine_name, loc) = {
+                    let Some(lsm) = self
+                        .global_semantic_model
+                        .get_local_semantic(local_semantic_id)
+                    else {
+                        continue;
+                    };
+                    let Some(subroutine) = lsm.get_subroutine(private_subroutine_id.0) else {
+                        continue;
+                    };
+                    let Some(sym) =
+                        scope_tree_snapshot.get_private_subroutine_symbol(subroutine.name.as_str())
+                    else {
+                        continue;
+                    };
+                    (subroutine.name.clone(), sym.location)
+                };
+
+                let body_nodes = subroutine_body_nodes(tree.root_node(), loc);
+                if body_nodes.is_empty() {
+                    continue;
+                }
+
+                let mut unresolved_calls = Vec::new();
+                for body_node in body_nodes.iter().copied() {
+                    unresolved_calls.extend(build_method_calls(&routine_name, body_node, content));
+                }
+                let new_sites = build_method_calls_from_unresolved(
+                    classes_map.clone(),
+                    idx.clone(),
+                    unresolved_calls,
+                    subroutine_name.clone(),
+                );
+                if let Some(routine) = self
+                    .global_semantic_model
+                    .get_mut_routine(routine_id, routine_name.as_str())
+                {
+                    routine.method_calls.extend(new_sites);
+                }
+
+                let var_results = {
+                    let Some(lsm) = self
+                        .global_semantic_model
+                        .get_local_semantic(local_semantic_id)
+                    else {
+                        continue;
+                    };
+                    let Some(subroutine) = lsm.get_subroutine(private_subroutine_id.0) else {
+                        continue;
+                    };
+                    subroutine.build_subroutine_variables_and_ref(&body_nodes, content)
+                };
+
+                for (variable, variable_range, refs_to_other_vars, refs_to_other_methods) in
+                    var_results
+                {
+                    let var_name = variable.name.clone();
+                    let var_is_public = variable.is_public;
+                    let var_is_oref = variable.is_oref;
+                    let oref = if var_is_oref {
+                        let oref_class_name = refs_to_other_methods
+                            .iter()
+                            .find(|(_, method_name)| method_name.eq_ignore_ascii_case("%new"))
+                            .map(|(class_name, _)| class_name.clone());
+                        oref_class_name.map(|class_name| Oref {
+                            name: var_name.clone(),
+                            class_id: self.classes.get(&class_name).copied(),
+                            class_name,
+                        })
+                    } else {
+                        None
+                    };
+
+                    if refs_to_other_vars.contains(&var_name) {
+                        continue;
+                    }
+
+                    if var_is_public {
+                        let var_id = self
+                            .global_semantic_model
+                            .new_routine_variable(variable, &routine_id);
+                        if let Some(lsm) = self
+                            .global_semantic_model
+                            .get_local_semantic_mut(local_semantic_id)
+                        {
+                            if let Some(subroutine) =
+                                lsm.get_subroutine_mut(private_subroutine_id.0)
+                            {
+                                subroutine.public_variables.insert(var_name.clone(), var_id);
+                            }
+                        }
+                        let Some(symbol_id) =
+                            self.global_semantic_model.new_routine_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                url.clone(),
+                                refs_to_other_vars.clone(),
+                                routine_symbol_id,
+                            )
+                        else {
+                            continue;
+                        };
+                        if let Some(document) = self.get_document_mut(&url) {
+                            document.scope_tree.new_public_var_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                symbol_id,
+                            );
+                        }
+                        self.routine_pub_var_defs
+                            .entry(var_name.clone())
+                            .or_insert_with(HashMap::new)
+                            .entry(routine_name.clone())
+                            .or_insert_with(Vec::new)
+                            .push(symbol_id);
+                        if var_is_oref {
+                            self.routine_pub_oref_defs
+                                .entry(var_name.clone())
+                                .or_insert_with(HashMap::new)
+                                .entry(routine_name.clone())
+                                .or_insert_with(Vec::new)
+                                .push(symbol_id);
+                            if let Some(oref) = oref.clone() {
+                                self.global_semantic_model
+                                    .new_routine_oref(oref, &routine_id);
+                            }
+                        }
+                    } else {
+                        let var_id = {
+                            let Some(lsm) = self
+                                .global_semantic_model
+                                .get_local_semantic_mut(local_semantic_id)
+                            else {
+                                continue;
+                            };
+                            lsm.new_variable(variable)
+                        };
+                        if let Some(lsm) = self
+                            .global_semantic_model
+                            .get_local_semantic_mut(local_semantic_id)
+                        {
+                            if let Some(subroutine) =
+                                lsm.get_subroutine_mut(private_subroutine_id.0)
+                            {
+                                subroutine
+                                    .private_variables
+                                    .insert(var_name.clone(), var_id);
+                            }
+                        }
+                        if let Some(document) = self.get_document_mut(&url) {
+                            let private_symbol_id = document.scope_tree.new_variable_symbol(
+                                var_name.clone(),
+                                variable_range,
+                                refs_to_other_vars,
+                            );
+                            if var_is_oref {
+                                if let Some(sym_id) = private_symbol_id {
+                                    let _ = document.scope_tree.new_private_oref_symbol(
+                                        var_name.clone(),
+                                        variable_range,
+                                        sym_id,
+                                    );
+                                }
+                            }
+                        }
+                        if var_is_oref {
+                            if let Some(oref) = oref {
+                                if let Some(lsm) = self
+                                    .global_semantic_model
+                                    .get_local_semantic_mut(local_semantic_id)
+                                {
+                                    lsm.new_oref(oref);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        successful_exit("ProjectData", "build_routine_variables");
     }
 
     /// Rebuild per-class dependency trackers from already-indexed semantic state.
@@ -1878,7 +3211,13 @@ impl ProjectData {
     fn recompute_imports_for_url(&mut self, url: &Url) {
         start_of_function("ProjectData", "recompute_imports_for_url");
         let (tree, content, class_name) = match self.get_document(url) {
-            Some(d) => (d.tree.clone(), d.content.clone(), d.class_name.clone()),
+            Some(d) => {
+                let Some(class_name) = d.class_name.clone() else {
+                    generic_exit_statements("ProjectData", "recompute_imports_for_url");
+                    return;
+                };
+                (d.tree.clone(), d.content.clone(), class_name)
+            }
             None => {
                 generic_exit_statements("ProjectData", "recompute_imports_for_url");
                 return;
@@ -1926,7 +3265,13 @@ impl ProjectData {
     fn recompute_extends_for_url(&mut self, url: &Url) {
         start_of_function("ProjectData", "recompute_extends_for_url");
         let (tree, content, class_name) = match self.get_document(url) {
-            Some(d) => (d.tree.clone(), d.content.clone(), d.class_name.clone()),
+            Some(d) => {
+                let Some(class_name) = d.class_name.clone() else {
+                    generic_exit_statements("ProjectData", "recompute_extends_for_url");
+                    return;
+                };
+                (d.tree.clone(), d.content.clone(), class_name)
+            }
             None => {
                 generic_exit_statements("ProjectData", "recompute_extends_for_url");
                 return;
@@ -2064,8 +3409,12 @@ impl ProjectData {
                 generic_exit_statements("ProjectData", "get_pub_var_symbol_from_current_scope");
                 return None;
             };
+            let Some(class_name) = document.class_name.as_deref() else {
+                generic_exit_statements("ProjectData", "get_pub_var_symbol_from_current_scope");
+                return None;
+            };
 
-            (class_symbol_id, var_symbol_id, document.class_name.as_str())
+            (class_symbol_id, var_symbol_id, class_name)
         };
 
         let Some(var_symbol) = self.global_semantic_model.get_variable_symbol(
@@ -2270,12 +3619,12 @@ impl ProjectData {
     ///
     /// Each returned `(Url, Range)` points to the overriding method's definition location.
     pub fn get_method_overrides(&self, url: Url, method_name: String) -> Vec<(Url, Range)> {
-        eprintln!("------------------------");
-        eprintln!(
-            "In ProjectData function: get_method_overrides.. for method: {:?}",
-            method_name
-        );
-        eprintln!();
+        // eprintln!("------------------------");
+        // eprintln!(
+        //     "In ProjectData function: get_method_overrides.. for method: {:?}",
+        //     method_name
+        // );
+        // eprintln!();
         let mut locations = Vec::new();
         let method_name_str = method_name.as_str();
         let Some(document) = self.get_document(&url) else {
@@ -2417,7 +3766,7 @@ impl ProjectData {
                 locations.push((cls_url.clone(), sym.location));
             }
         }
-        successful_exit("ProjectData", "get_method_overrides");
+        // successful_exit("ProjectData", "get_method_overrides");
         locations
     }
 
@@ -2449,6 +3798,8 @@ impl ProjectData {
         results.sort_by(|a, b| a.0.cmp(&b.0));
         results
     }
+
+    
 }
 
 impl ProjectState {
@@ -2465,11 +3816,17 @@ impl ProjectState {
                 documents: HashMap::new(),
                 global_semantic_model: GlobalSemanticModel::new(),
                 classes: HashMap::new(),
+                routines: HashMap::new(),
                 class_defs: HashMap::new(),
+                routine_defs: HashMap::new(),
                 pub_method_defs: HashMap::new(),
+                pub_procedure_defs: HashMap::new(),
+                pub_subroutine_defs: HashMap::new(),
                 pub_var_defs: HashMap::new(),
+                routine_pub_var_defs: HashMap::new(),
                 override_index: OverrideIndex::new(),
                 pub_oref_defs: HashMap::new(),
+                routine_pub_oref_defs: HashMap::new(),
                 dependency_trackers: HashMap::new(),
             }),
         }
@@ -2488,7 +3845,7 @@ impl ProjectState {
         file_type: FileType,
         version: i32,
     ) {
-        start_of_function("ProjectState", "handle_document_opened");
+        // start_of_function("ProjectState", "handle_document_opened");
         // Parse OUTSIDE lock
         let tree = if file_type == FileType::Cls {
             match self.parsers.cls.lock().parse(&text, None) {
@@ -2509,43 +3866,84 @@ impl ProjectState {
                 }
             }
         };
-        if file_type != FileType::Cls {
-            eprintln!("file type is unimplemented {:?}", file_type);
-            generic_exit_statements("ProjectState", "handle_document_opened");
-            return;
-        }
-        let Some(class_name) = get_class_name_from_root(&text, tree.root_node()) else {
-            generic_exit_statements("ProjectState", "handle_document_opened");
-            return;
-        };
 
-        // Commit INSIDE one lock
-        let mut data = self.data.write();
+        println!(
+            "IN HANDLE_DOCUMENT_OPENED: {:?}",
+            tree.root_node().named_child(0)
+        );
 
-        let existing_snapshot = data
-            .documents
-            .get(&url)
-            .map(|d| (d.content.clone(), d.file_type.clone()));
+        if file_type == FileType::Routine {
+            let Some(routine_name) = get_routine_name_from_root(&text, tree.root_node()) else {
+                generic_exit_statements("ProjectState", "handle_document_opened");
+                return;
+            };
+            // Commit INSIDE one lock
+            let mut data = self.data.write();
 
-        match existing_snapshot {
-            None => {
-                data.add_document(
-                    url.clone(),
-                    text,
-                    tree,
-                    file_type,
-                    class_name,
-                    Some(version),
-                );
-                // IMPORTANT: build override index/calls/vars for new doc too
-                data.build_inheritance_and_variables(Some(url), Vec::new());
+            let existing_snapshot = data
+                .documents
+                .get(&url)
+                .map(|d| (d.content.clone(), d.file_type.clone()));
+
+            match existing_snapshot {
+                None => {
+                    data.add_document(
+                        url.clone(),
+                        text,
+                        tree,
+                        file_type,
+                        None,
+                        Some(routine_name),
+                        Some(version),
+                    );
+                    // IMPORTANT: build override index/calls/vars for new doc too
+                    data.build_inheritance_and_variables(Some(url), Vec::new());
+                }
+                Some((old_text, old_type)) => {
+                    if old_text != text || old_type != file_type {
+                        data.update_document(url, tree, file_type, version, &text);
+                    } else {
+                        if let Some(doc) = data.documents.get_mut(&url) {
+                            doc.version = Some(version);
+                        }
+                    }
+                }
             }
-            Some((old_text, old_type)) => {
-                if old_text != text || old_type != file_type {
-                    data.update_document(url, tree, file_type, version, &text);
-                } else {
-                    if let Some(doc) = data.documents.get_mut(&url) {
-                        doc.version = Some(version);
+        } else {
+            let Some(class_name) = get_class_name_from_root(&text, tree.root_node()) else {
+                generic_exit_statements("ProjectState", "handle_document_opened");
+                return;
+            };
+
+            // Commit INSIDE one lock
+            let mut data = self.data.write();
+
+            let existing_snapshot = data
+                .documents
+                .get(&url)
+                .map(|d| (d.content.clone(), d.file_type.clone()));
+
+            match existing_snapshot {
+                None => {
+                    data.add_document(
+                        url.clone(),
+                        text,
+                        tree,
+                        file_type,
+                        Some(class_name),
+                        None,
+                        Some(version),
+                    );
+                    // IMPORTANT: build override index/calls/vars for new doc too
+                    data.build_inheritance_and_variables(Some(url), Vec::new());
+                }
+                Some((old_text, old_type)) => {
+                    if old_text != text || old_type != file_type {
+                        data.update_document(url, tree, file_type, version, &text);
+                    } else {
+                        if let Some(doc) = data.documents.get_mut(&url) {
+                            doc.version = Some(version);
+                        }
                     }
                 }
             }
@@ -2571,6 +3969,11 @@ impl ProjectState {
         self.data
             .write()
             .update_document(url, tree, file_type, version, content);
+    }
+
+    pub fn refactor(&self) {
+        self.data.write().refactor();
+
     }
 
     /// Return the project root path, if initialized.

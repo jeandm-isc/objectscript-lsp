@@ -3,7 +3,7 @@ use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
     ClassId, CodeMode, Language, ReturnType, UnresolvedCallSite, VarType,
 };
-use crate::scope_structures::{ClassGlobalSymbolId, ScopeId};
+use crate::scope_structures::{ClassGlobalSymbolId, RoutineGlobalSymbolId, ScopeId};
 use crate::scope_tree::ScopeTree;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -302,9 +302,72 @@ pub fn get_node_children(node: Node) -> Vec<Node> {
     result
 }
 
+/// Build a readable, indented representation of a Tree-sitter tree.
+///
+/// Each line contains:
+/// - node kind
+/// - start/end points
+/// - start/end bytes
+/// - a short text preview for leaf nodes
+pub fn pretty_print_tree(tree: &Tree, content: &str) -> String {
+    fn push_node(output: &mut String, node: Node, content: &str, depth: usize) {
+        let indent = "  ".repeat(depth);
+        let start = node.start_position();
+        let end = node.end_position();
+        output.push_str(
+            format!(
+                "{}{} [{}:{} - {}:{}] bytes({}-{})",
+                indent,
+                node.kind(),
+                start.row,
+                start.column,
+                end.row,
+                end.column,
+                node.start_byte(),
+                node.end_byte()
+            )
+            .as_str(),
+        );
+
+        if node.named_child_count() == 0 {
+            if let Some(text) = content.get(node.byte_range()) {
+                let preview = text.replace('\n', "\\n");
+                output.push_str(format!(" {:?}", preview).as_str());
+            }
+        }
+        output.push('\n');
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            push_node(output, child, content, depth + 1);
+        }
+    }
+
+    let mut output = String::new();
+    push_node(&mut output, tree.root_node(), content, 0);
+    output
+}
+
+pub fn find_routine_definition(root: Node) -> Option<Node> {
+    let mut cursor = root.walk();
+    let result = root
+        .named_children(&mut cursor)
+        .find(|n| n.kind() == "routine_definition");
+    match result {
+        None => {
+            eprintln!(
+                "Error: Could not find routine definition node from tree: {:?} \n\n\n",
+                root.to_sexp()
+            );
+            generic_exit_statements("COMMON (no struct)", "routine_definition");
+            result
+        }
+        Some(_) => result,
+    }
+}
+
 /// Given a Node, finds if there is a class definition child node. If so, returns that.
 pub fn find_class_definition(root: Node) -> Option<Node> {
-    // start_of_function("COMMON (no struct)", "find_class_definition");
     let mut cursor = root.walk();
     let result = root
         .named_children(&mut cursor)
@@ -318,11 +381,55 @@ pub fn find_class_definition(root: Node) -> Option<Node> {
             generic_exit_statements("COMMON (no struct)", "class_definition");
             result
         }
-        Some(_) => {
-            // successful_exit("COMMON (no struct)", "class_definition");
-            result
-        }
+        Some(_) => result,
     }
+}
+
+pub fn get_routine_name_from_root(content: &str, node: Node) -> Option<String> {
+    let Some(routine_definition) = find_routine_definition(node) else {
+        generic_exit_statements("COMMON (no struct)", "get_routine_name_from_root");
+        return None;
+    };
+    let Some(name_node) = get_node_children(routine_definition)
+        .into_iter()
+        .find(|child| child.kind() == "routine_name")
+    else {
+        eprintln!(
+            "Warning: Expected routine_definition {:?} to contain a routine_name child",
+            routine_definition
+        );
+        generic_exit_statements("COMMON (no struct)", "get_routine_name_from_root");
+        return None;
+    };
+    let Some(routine_name) = content.get(name_node.byte_range()) else {
+        eprintln!("Warning: Failed to get routine name from content: {:?} \n\n\n. Expected it to be at byte range {:?}", content, name_node);
+        generic_exit_statements("COMMON (no struct)", "get_routine_name_from_root");
+        return None;
+    };
+    Some(routine_name.to_string())
+}
+
+pub fn routine_statement_item(statement: Node) -> Option<Node> {
+    if statement.kind() != "statement" {
+        return None;
+    }
+
+    get_node_children(statement).into_iter().next()
+}
+
+pub fn is_routine_subroutine_header(node: Node) -> bool {
+    matches!(node.kind(), "tag_statement" | "tag_with_params" | "tag")
+}
+
+pub fn is_routine_boundary_node(node: Node) -> bool {
+    node.kind() == "procedure" || is_routine_subroutine_header(node)
+}
+
+pub fn top_level_routine_statements(root: Node) -> Vec<Node> {
+    get_node_children(root)
+        .into_iter()
+        .filter(|child| child.kind() == "statement")
+        .collect()
 }
 
 /// Extracts the class name from a parsed Tree-sitter root `node`.
@@ -698,7 +805,7 @@ pub fn get_keyword(keyword_type: &str, filter: &str) -> String {
 /// scopes for nodes considered "scope nodes" (see `cls_is_scope_node`).
 pub fn initial_build_scope_tree(tree: Tree, class_symbol_id: ClassGlobalSymbolId) -> ScopeTree {
     start_of_function("COMMON (no struct)", "initial_build_scope_tree");
-    let mut scope_tree = ScopeTree::new(class_symbol_id);
+    let mut scope_tree = ScopeTree::new_for_class(class_symbol_id);
     let mut scope_stack = vec![scope_tree.root];
 
     let root = tree.root_node();
@@ -706,6 +813,98 @@ pub fn initial_build_scope_tree(tree: Tree, class_symbol_id: ClassGlobalSymbolId
 
     successful_exit("COMMON (no struct)", "initial_build_scope_tree");
     scope_tree
+}
+
+pub fn initial_build_routine_scope_tree(
+    tree: Tree,
+    routine_symbol_id: RoutineGlobalSymbolId,
+) -> ScopeTree {
+    start_of_function("COMMON (no struct)", "initial_build_routine_scope_tree");
+    let mut scope_tree = ScopeTree::new_for_routine(routine_symbol_id);
+    let root = tree.root_node();
+    let statements = top_level_routine_statements(root);
+    let mut index = 0usize;
+    while index < statements.len() {
+        let statement = statements[index];
+        let Some(item) = routine_statement_item(statement) else {
+            index += 1;
+            continue;
+        };
+
+        match item.kind() {
+            "procedure" => {
+                let procedure_scope = scope_tree.add_scope(
+                    item.start_position(),
+                    item.end_position(),
+                    scope_tree.root,
+                    false,
+                );
+                build_routine_new_scopes(
+                    item,
+                    &mut scope_tree,
+                    procedure_scope,
+                    item.end_position(),
+                );
+                index += 1;
+            }
+            "tag_statement" | "tag_with_params" => {
+                let next_boundary = statements
+                    .iter()
+                    .skip(index + 1)
+                    .position(|next| {
+                        routine_statement_item(*next)
+                            .map(is_routine_boundary_node)
+                            .unwrap_or(false)
+                    })
+                    .map(|offset| index + 1 + offset);
+                let end_point = next_boundary
+                    .and_then(|idx| routine_statement_item(statements[idx]))
+                    .map(|next_item| next_item.start_position())
+                    .unwrap_or_else(|| root.end_position());
+                let subroutine_scope =
+                    scope_tree.add_scope(item.start_position(), end_point, scope_tree.root, false);
+                let body_end = next_boundary.unwrap_or(statements.len());
+                for body_node in statements
+                    .iter()
+                    .skip(index)
+                    .take(body_end - index)
+                    .copied()
+                {
+                    build_routine_new_scopes(
+                        body_node,
+                        &mut scope_tree,
+                        subroutine_scope,
+                        end_point,
+                    );
+                }
+                index = body_end;
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+
+    successful_exit("COMMON (no struct)", "initial_build_routine_scope_tree");
+    scope_tree
+}
+
+fn build_routine_new_scopes(
+    node: Node,
+    scope_tree: &mut ScopeTree,
+    parent: ScopeId,
+    enclosing_end: Point,
+) {
+    let current_parent = if node.kind() == "command_new" {
+        scope_tree.add_scope(node.start_position(), enclosing_end, parent, true)
+    } else {
+        parent
+    };
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        build_routine_new_scopes(child, scope_tree, current_parent, enclosing_end);
+    }
 }
 
 /// Recursively traverses `node` and adds scope entries to `scope_tree`, maintaining a stack of

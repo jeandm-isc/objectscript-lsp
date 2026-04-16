@@ -1,6 +1,6 @@
 use objectscript_core::common::{
     generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
-    start_of_function, successful_exit,
+    get_routine_name_from_root, start_of_function, successful_exit,
 };
 use objectscript_core::dependency_tracker::ClassDependencyTracker;
 use objectscript_core::parse_structures::FileType;
@@ -14,7 +14,7 @@ use tower_lsp::jsonrpc::{Error, ErrorCode, Result};
 use tower_lsp::lsp_types::{MessageType, Url};
 use tower_lsp::Client;
 use tree_sitter::Parser;
-use tree_sitter_objectscript::{LANGUAGE_OBJECTSCRIPT_UDL};
+use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT_UDL;
 use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 use walkdir::WalkDir;
 
@@ -44,7 +44,7 @@ impl BackendWrapper {
             let data = project.data.read();
             data.documents.get(&params.uri).and_then(|document| {
                 if document.file_type == FileType::Cls {
-                    Some(document.class_name.clone())
+                    document.class_name.clone()
                 } else {
                     None
                 }
@@ -223,14 +223,14 @@ impl Backend {
                 "Failed to get project from document with url: {:?}",
                 uri.path()
             );
-            generic_exit_statements("Backend", "index_workspace");
+            // generic_exit_statements("Backend", "index_workspace");
             return;
         };
         let Some(root) = project.root_path() else {
             self.client
                 .log_message(MessageType::ERROR, "project root path doesn't exist")
                 .await;
-            generic_exit_statements("Backend", "index_workspace");
+            // generic_exit_statements("Backend", "index_workspace");
             return;
         };
         let root = root.to_path_buf();
@@ -242,7 +242,7 @@ impl Backend {
                 .is_err()
             {
                 eprintln!("Failed to load ObjectScript UDL grammar");
-                generic_exit_statements("Backend", "index_workspace");
+                // generic_exit_statements("Backend", "index_workspace");
                 return;
             }
 
@@ -252,7 +252,7 @@ impl Backend {
                 .is_err()
             {
                 eprintln!("Failed to load ObjectScript routine grammar");
-                generic_exit_statements("Backend", "index_workspace");
+                // generic_exit_statements("Backend", "index_workspace");
                 return;
             }
 
@@ -266,7 +266,10 @@ impl Backend {
 
                 let (filetype, use_routine) = match ext {
                     "cls" => (FileType::Cls, false),
-                    "inc" => (FileType::Inc, true),
+                    "inc" => (FileType::Routine, true),
+                    "rtn" => (FileType::Routine, true),
+                    "mac" => (FileType::Routine, true),
+                    "int" => (FileType::Routine, true),
                     _ => continue,
                 };
 
@@ -336,17 +339,25 @@ impl Backend {
                     }
                 };
 
-                // Only compute class_name for cls files; inc files don't have a class name.
                 let class_name = if filetype == FileType::Cls {
                     get_class_name_from_root(code.as_str(), tree.root_node())
                 } else {
-                    Some("TODO".to_string())
+                    None
+                };
+                let routine_name = if filetype == FileType::Routine {
+                    get_routine_name_from_root(code.as_str(), tree.root_node())
+                } else {
+                    None
                 };
 
-                let Some(class_name) = class_name else {
+                if filetype == FileType::Cls && class_name.is_none() {
                     eprintln!("No class Name");
                     continue;
-                };
+                }
+                if filetype == FileType::Routine && routine_name.is_none() {
+                    eprintln!("No routine Name");
+                    continue;
+                }
 
                 // Commit inside the ProjectData lock
                 {
@@ -357,6 +368,7 @@ impl Backend {
                         tree,
                         filetype,
                         class_name,
+                        routine_name,
                         None,
                     );
                     if already_exists {

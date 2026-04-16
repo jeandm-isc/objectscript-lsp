@@ -17,9 +17,21 @@ pub struct VariableGlobalSymbolId(pub usize);
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ClassGlobalSymbolId(pub usize);
 
+/// Stores the index into `GlobalSemanticModel::routine_defs`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct RoutineGlobalSymbolId(pub usize);
+
 /// Stores the index into the per-class public method symbol vec in `GlobalSemanticModel::method_defs::ClassGlobalSymbolId`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct MethodGlobalSymbolId(pub usize);
+
+/// Stores the index into the per-routine public procedure symbol vec in `GlobalSemanticModel::procedure_defs::RoutineGlobalSymbolId`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct ProcedureGlobalSymbolId(pub usize);
+
+/// Stores the index into the per-routine public subroutine symbol vec in `GlobalSemanticModel::subroutine_defs::RoutineGlobalSymbolId`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct SubroutineGlobalSymbolId(pub usize);
 
 /// A variable definition symbol for a public variable (definition site + dependency metadata).
 #[derive(Clone, Debug)]
@@ -43,6 +55,28 @@ pub struct MethodGlobalSymbol {
     pub location: Range,
 }
 
+/// A procedure definition symbol for a public procedure.
+#[derive(Clone, Debug)]
+pub struct ProcedureGlobalSymbol {
+    /// procedure Name
+    pub name: String,
+    /// Document URl containing the procedure definition.
+    pub url: Url,
+    /// Source range of the procedure definition.
+    pub location: Range,
+}
+
+/// A subroutine definition symbol for a public subroutine.
+#[derive(Clone, Debug)]
+pub struct SubroutineGlobalSymbol {
+    /// subroutine Name
+    pub name: String,
+    /// Document URl containing the subroutine definition.
+    pub url: Url,
+    /// Source range of the subroutine definition.
+    pub location: Range,
+}
+
 /// A class definition symbol (definition site + liveness flag).
 #[derive(Clone, Debug)]
 pub struct ClassGlobalSymbol {
@@ -53,6 +87,19 @@ pub struct ClassGlobalSymbol {
     /// Source range of the class definition.
     pub location: Range,
     /// Whether this symbol currently represents a live document/class (false after removal).
+    pub alive: bool,
+}
+
+/// A routine definition symbol (definition site + liveness flag).
+#[derive(Clone, Debug)]
+pub struct RoutineGlobalSymbol {
+    /// Routine Name
+    pub name: String,
+    /// Document URl containing the routine definition.
+    pub url: Url,
+    /// Source range of the routine definition.
+    pub location: Range,
+    /// Whether this symbol currently represents a live document/routine (false after removal).
     pub alive: bool,
 }
 
@@ -73,5 +120,23 @@ pub struct MethodSymbol {
     /// Method name
     pub name: String,
     /// Source range of the method definition.
+    pub location: Range,
+}
+
+/// A Private Procedure Symbol
+#[derive(Clone, Debug)]
+pub struct ProcedureSymbol {
+    /// procedure name
+    pub name: String,
+    /// Source range of the procedure definition.
+    pub location: Range,
+}
+
+/// A Private Subroutine Symbol
+#[derive(Clone, Debug)]
+pub struct SubroutineSymbol {
+    /// subroutine name
+    pub name: String,
+    /// Source range of the subroutine definition.
     pub location: Range,
 }

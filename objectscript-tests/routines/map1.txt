@@ -1,0 +1,136 @@
+Say it starts like this: 
+STATE 0: 
+check() private
+ set x = 2
+ set y = 5
+ i x = 2 d  d okay
+ . set x = 1.2
+ . set y = 1.2
+ . w !,"goodbye" d
+ . . new x
+ . . set x = 250
+ . . w !, x 
+ . quit
+  w !,"again x=",x
+  w !,"y=",y
+  w !,"leaving"
+  quit
+
+
+STEP 1: QUERY ALL THE (COMMAND_DO (keyword_old_do)) @COMMAND_DO
+STEP 2: Match the first command_do (smallest one)
+NOTE: You must sort the matches by range, so I want to start with the smallest ranges and go in order up to the largest range
+
+In this case, the first match would be  d
+ . . new x
+ . . set x = 250
+
+
+STEP 3: PUT the dotted statements into its own subroutine and remove the dots from each dotted line: 
+NOTE: by remove the dots, I mean all of them with a singular space: ex: ". ." => " "
+IF there are do_statement_after nodes: from the end of do_statement_after to the end of command_do is the range that we care about 
+Otherwise, from the end of keyword do -> end of command_do, this is the range of the command_do that we care about 
+
+STATE 1: 
+check() private
+ set x = 2
+ set y = 5
+ i x = 2 d  d okay
+ . set x = 1.2
+ . set y = 1.2
+ . w !,"goodbye" d
+ . . new x
+ . . set x = 250
+ . . w !, x 
+ . quit
+  w !,"again x=",x
+  w !,"y=",y
+  w !,"leaving"
+  quit
+
+checkSubroutine 
+ new x
+ set x = 250
+ w !, x 
+
+STEP 4: Remove the dotted statements from the original subroutine, and call the subroutine you just made 
+(add the name of the subroutine exactly ONE space after the do keyword)
+STATE 2: 
+check() private
+ set x = 2
+ set y = 5
+ i x = 2 d  d okay
+ . set x = 1.2
+ . set y = 1.2
+ . w !,"goodbye" d checkSubroutine
+ . quit
+  w !,"again x=",x
+  w !,"y=",y
+  w !,"leaving"
+  quit
+
+checkSubroutine 
+ new x
+ set x = 250
+ w !, x 
+
+STEP 5: SECOND MATCH : 
+Now, we would match the larger do statement: 
+ d  d okay
+ . set x = 1.2
+ . set y = 1.2
+ . w !,"goodbye" d checkSubroutine
+ . quit
+
+STEP 6: PUT the dotted statements into its own subroutine and remove the dots from each dotted line: 
+STATE 3: 
+check() private
+ set x = 2
+ set y = 5
+ i x = 2 d  d okay
+ . set x = 1.2
+ . set y = 1.2
+ . w !,"goodbye" d checkSubroutine
+ . quit
+  w !,"again x=",x
+  w !,"y=",y
+  w !,"leaving"
+  quit
+
+checkSubroutine 
+ new x
+ set x = 250
+ w !, x 
+
+checkSubroutine1
+ set x = 1.2
+ set y = 1.2
+ w !,"goodbye" d checkSubroutine
+ quit
+
+STEP 7: Remove the dotted statements from the original subroutine, 
+STEP 7.5: since this case has a do_statement_after, remember the do_statement_after should be moved to after the last dotted statement 
+and call the subroutine you just made (add the name of the subroutine exactly ONE space after the do keyword). In practice this can be done by: 
+1. move do statement after to next line, and add ONE space before. Add the name of the subroutine exactly ONE space after the keyword_do 
+STATE 4:  
+check() private
+ set x = 2
+ set y = 5
+ i x = 2 d checkSubroutine1
+ d okay
+
+  w !,"again x=",x
+  w !,"y=",y
+  w !,"leaving"
+  quit
+
+checkSubroutine 
+ new x
+ set x = 250
+ w !, x 
+
+checkSubroutine1
+ set x = 1.2
+ set y = 1.2
+ w !,"goodbye" d checkSubroutine
+ quit

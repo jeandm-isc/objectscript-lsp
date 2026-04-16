@@ -411,6 +411,7 @@ dependencies = [
  "tower-lsp",
  "tree-sitter",
  "tree-sitter-objectscript",
+ "tree-sitter-objectscript-routine",
  "walkdir",
 ]
 
@@ -842,9 +843,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-objectscript-routine"
-version = "1.7.7"
+version = "1.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1b72e5bb5bd277a8a83e5b2d4f4c143eda0d7870ed1f045f26f47068a952a5e"
+checksum = "dcd1a8192a16ac54ea16445458fcdc55464264c1ce4415d8b6bf4d1a8d2aa3e7"
 dependencies = [
  "cc",
  "tree-sitter",

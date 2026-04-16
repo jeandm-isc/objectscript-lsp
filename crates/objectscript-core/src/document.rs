@@ -1,4 +1,4 @@
-use crate::parse_structures::{ClassId, FileType, LocalSemanticModelId};
+use crate::parse_structures::{ClassId, FileType, LocalSemanticModelId, RoutineId};
 use crate::scope_tree::*;
 use tree_sitter::Tree;
 
@@ -21,8 +21,12 @@ pub struct Document {
     pub local_semantic_model_id: Option<LocalSemanticModelId>,
     /// An ID that maps the the corresponding class for this file, if this is a `.cls` file.
     pub class_id: Option<ClassId>,
-    /// Name of Class
-    pub class_name: String,
+    /// An ID that maps to the corresponding routine for this file, if this is a routine document.
+    pub routine_id: Option<RoutineId>,
+    /// Name of class for `.cls` files.
+    pub class_name: Option<String>,
+    /// Name of routine for `.mac` / `.inc` files when available.
+    pub routine_name: Option<String>,
 }
 
 impl Document {
@@ -35,7 +39,8 @@ impl Document {
         content: String,
         tree: Tree,
         file_type: FileType,
-        class_name: String,
+        class_name: Option<String>,
+        routine_name: Option<String>,
         scope_tree: ScopeTree,
         version: Option<i32>,
     ) -> Self {
@@ -47,7 +52,9 @@ impl Document {
             scope_tree,
             local_semantic_model_id: None,
             class_id: None,
+            routine_id: None,
             class_name,
+            routine_name,
         }
     }
 }
