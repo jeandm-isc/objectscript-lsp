@@ -1,4 +1,4 @@
-ROUTINE testexpected
+ROUTINE test
 
 subroutine
  new x 
@@ -21,31 +21,32 @@ check2()
  i x = 2 d check2Subroutine
 
 check2Subroutine
-  set x = 1.2
-  set y = 1.2
-  w !,"this code does execute" 
- 
+ set x = 1.2
+ set y = 1.2
+ w !,"this code does execute" 
+ quit
+
 check() private
  set x = 2
  set y = 5
- i x = 2 d checkSubroutine2
- d okay
+ i x = 2 d checkSubroutine1 d okay set x = 2
   w !,"again x=",x
   w !,"y=",y
   w !,"leaving"
   quit
 
-checkSubroutine 
-  new x
-  set x = 250
-  w !, x 
+checkSubroutine
+ new x
+ set x = 250
+ w !, x 
+ quit
 
-checkSubroutine2
+
+checkSubroutine1
  set x = 1.2
  set y = 1.2
  w !,"goodbye" d checkSubroutine
  quit
-
 
 potentialS()
  set x = 2
@@ -75,4 +76,3 @@ okay
  if  w !,"okay"
  set x = 1.1
  w !,1
-

@@ -220,18 +220,29 @@ fn detect_newline(content: &str) -> &'static str {
     }
 }
 
-fn line_start(content: &str, byte_index: usize) -> usize {
-    content
-        .get(..byte_index)
-        .and_then(|head| head.rfind('\n').map(|idx| idx + 1))
-        .unwrap_or(0)
-}
-
 fn line_end_inclusive(content: &str, byte_index: usize) -> usize {
     let tail = content.get(byte_index..).unwrap_or("");
     tail.find('\n')
         .map(|offset| byte_index + offset + 1)
         .unwrap_or(content.len())
+}
+
+fn is_quit_statement_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for keyword in ["quit", "q"] {
+        if let Some(rest) = lower.strip_prefix(keyword) {
+            if rest.is_empty() {
+                return true;
+            }
+            if let Some(next) = rest.chars().next() {
+                if next.is_whitespace() || next == ':' {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn extend_past_blank_lines(content: &str, mut byte_index: usize) -> usize {
@@ -365,45 +376,6 @@ fn collect_dotted_block_lines(
     }
 
     Some((line_ranges, lifted_lines))
-}
-
-fn leading_indent_at_byte(content: &str, byte_index: usize) -> String {
-    let start = line_start(content, byte_index);
-    let line_segment = content.get(start..byte_index).unwrap_or("");
-    let mut end = 0usize;
-    for (idx, ch) in line_segment.char_indices() {
-        if ch != ' ' && ch != '\t' {
-            break;
-        }
-        end = idx + ch.len_utf8();
-    }
-    line_segment[..end].to_string()
-}
-
-fn split_statement_prefix(command_do: Node, content: &str) -> String {
-    let mut current = Some(command_do);
-    while let Some(node) = current {
-        if node.kind() == "dotted_statement" {
-            let Some(statement) = get_node_children(node)
-                .into_iter()
-                .find(|child| child.kind() == "statement")
-            else {
-                break;
-            };
-            if let Some(prefix) = get_string_at_byte_range(
-                content,
-                std::ops::Range {
-                    start: node.start_byte(),
-                    end: statement.start_byte(),
-                },
-            ) {
-                return prefix;
-            }
-            break;
-        }
-        current = node.parent();
-    }
-    leading_indent_at_byte(content, command_do.start_byte())
 }
 
 fn is_command_keyword(token: &str) -> bool {
@@ -600,6 +572,17 @@ fn build_generated_subroutine_text(
         generated.push_str(trimmed);
         generated.push_str(newline);
     }
+    let has_trailing_quit = lifted_statement_lines
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .map(is_quit_statement_line)
+        .unwrap_or(false);
+    if !has_trailing_quit {
+        generated.push_str(" quit");
+        generated.push_str(newline);
+    }
     if after_insert.is_empty() || !after_insert.starts_with(newline) {
         generated.push_str(newline);
     }
@@ -613,14 +596,20 @@ fn build_command_do_replacement(
     newline: &str,
 ) -> Option<String> {
     let mut replacement = format!(" {}", generated_name);
-    replacement.push_str(newline);
+    let do_statement_after = old_do_match
+        .do_statement_after_ranges
+        .iter()
+        .filter_map(|range| get_string_at_byte_range(content, range.clone()))
+        .map(|segment| segment.trim().to_string())
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
 
-    if let Some(do_statement_after_range) = old_do_match.do_statement_after_range.clone() {
-        let do_statement_after = get_string_at_byte_range(content, do_statement_after_range)?;
-        replacement.push_str(old_do_match.split_statement_prefix.as_str());
-        replacement.push_str(do_statement_after.trim_start());
-        replacement.push_str(newline);
+    if !do_statement_after.is_empty() {
+        replacement.push(' ');
+        replacement.push_str(do_statement_after.as_str());
     }
+    replacement.push_str(newline);
 
     Some(replacement)
 }
@@ -638,7 +627,7 @@ fn parse_routine_tree(content: &str) -> Option<tree_sitter::Tree> {
 pub struct OldDottedDoMatch {
     pub command_do_range: std::ops::Range<usize>,
     pub keyword_do_old_range: std::ops::Range<usize>,
-    pub do_statement_after_range: Option<std::ops::Range<usize>>,
+    pub do_statement_after_ranges: Vec<std::ops::Range<usize>>,
     pub dotted_statement_ranges: Vec<std::ops::Range<usize>>,
     pub enclosing_member_range: std::ops::Range<usize>,
     pub enclosing_member_name: String,
@@ -690,7 +679,7 @@ pub fn get_command_do(
             continue;
         };
         let mut keyword_do_old_range = Some(keyword_node.byte_range());
-        let mut do_statement_after_range = None;
+        let mut do_statement_after_ranges = Vec::new();
         let children = get_node_children(first_node);
         let body_depth = containing_dotted_statement_depth(first_node) + 1;
         for node in children {
@@ -699,7 +688,7 @@ pub fn get_command_do(
                     keyword_do_old_range = Some(node.byte_range());
                 }
                 "do_statement_after" => {
-                    do_statement_after_range = Some(node.byte_range());
+                    do_statement_after_ranges.push(node.byte_range());
                 }
                 _ => {}
             }
@@ -712,6 +701,15 @@ pub fn get_command_do(
         if dotted_statement_ranges.is_empty() {
             continue;
         }
+        let body_start = dotted_statement_ranges.first()?.start;
+        do_statement_after_ranges = do_statement_after_ranges
+            .into_iter()
+            .filter(|range| range.start < body_start)
+            .filter_map(|mut range| {
+                range.end = range.end.min(body_start);
+                (range.start < range.end).then_some(range)
+            })
+            .collect();
         let Some(body_end) = dotted_statement_ranges.last().map(|range| range.end) else {
             continue;
         };
@@ -723,10 +721,9 @@ pub fn get_command_do(
         return Some(OldDottedDoMatch {
             command_do_range,
             keyword_do_old_range: keyword_do_old_range?,
-            do_statement_after_range,
+            do_statement_after_ranges,
             dotted_statement_ranges,
             lifted_statement_lines,
-            split_statement_prefix: split_statement_prefix(first_node, content),
             enclosing_member_range,
             enclosing_member_name,
         });

@@ -610,9 +610,7 @@ heyyy() methodimpl {
             .join("objectscript-tests")
             .join("routines");
         let actual_result_path = routines_root.join("test-actual-result.mac");
-        let actual_result_two_path = routines_root.join("test-actual-result-2.mac");
         let _ = std::fs::remove_file(&actual_result_path);
-        let _ = std::fs::remove_file(&actual_result_two_path);
 
         let test_mac_path = routines_root.join("test.mac");
         let test_mac_url = Url::from_file_path(&test_mac_path).unwrap();
@@ -629,9 +627,6 @@ heyyy() methodimpl {
         std::fs::write(&actual_result_path, &refactored).unwrap();
         let contents = std::fs::read_to_string("objectscript-tests/routines/test-expected-one.mac").unwrap();
         let expected_tree = parse_routine(contents.as_str());
-        let content2 = std::fs::read_to_string(&test_mac_path).unwrap();
-        let result = refactor_old_dotted_do_commands(content2.as_str());
-        std::fs::write(&actual_result_two_path, result).unwrap();
         assert_eq!(
             tree.root_node().to_sexp(),
             expected_tree.root_node().to_sexp(),
@@ -666,8 +661,7 @@ after
 check() private
  set x = 2
  set y = 5
- i x = 2 d checkSubroutine1
- d okay
+ i x = 2 d checkSubroutine1 d okay
   w !,"again x=",x
   w !,"y=",y
   w !,"leaving"
@@ -676,6 +670,7 @@ check() private
 checkSubroutine
  new x
  set x = 250
+ quit
 
 
 checkSubroutine1
@@ -712,7 +707,6 @@ after
         let mut captures = cursor.captures(&query, tree.root_node(), contents.as_bytes());
         while let Some((mat, capture_index)) = captures.next() {  
             let capture = mat.captures[*capture_index];  
-            let capture_name = &query.capture_names()[capture.index as usize];
             println!("CAPTURE= {:?}", capture);  
             // Use capture_name and capture.node  
             let content = contents.as_str().get(capture.node.byte_range()).unwrap();

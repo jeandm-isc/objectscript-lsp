@@ -26,7 +26,7 @@ check2()
 check() private
  set x = 2
  set y = 5
- i x = 2 d  d okay
+ i x = 2 d  d okay set x = 2
  . set x = 1.2
  . set y = 1.2
  . w !,"goodbye" d

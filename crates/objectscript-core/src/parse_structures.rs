@@ -334,10 +334,9 @@ pub struct UnresolvedCallSite {
 pub struct OldDottedDoMatch {
     pub command_do_range: std::ops::Range<usize>,
     pub keyword_do_old_range: std::ops::Range<usize>,
-    pub do_statement_after_range: Option<std::ops::Range<usize>>,
+    pub do_statement_after_ranges: Vec<std::ops::Range<usize>>,
     pub dotted_statement_ranges: Vec<std::ops::Range<usize>>,
     pub lifted_statement_lines: Vec<String>,
-    pub split_statement_prefix: String,
     pub enclosing_member_range: std::ops::Range<usize>,
     pub enclosing_member_name: String,
 }

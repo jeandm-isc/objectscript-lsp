@@ -56,13 +56,6 @@ impl BackendTester {
         self.get_project(&project_url)
     }
 
-    pub fn handle_did_open(&self, uri: Url, text: String, file_type: FileType, version: i32) {
-        let Some(project) = self.get_project_from_document_url(&uri) else {
-            return;
-        };
-        project.handle_document_opened(uri, text, file_type, version);
-    }
-
     pub(crate) async fn index_workspace(&self, uri: &Url) {
         let Some(project) = self.get_project_from_document_url(&uri) else {
             return;
