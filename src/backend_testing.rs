@@ -1,9 +1,9 @@
-use objectscript_core::common::{self, get_class_name_from_root, get_routine_name_from_root};
+use objectscript_core::common::{get_class_name_from_root, get_routine_name_from_root};
 use objectscript_core::parse_structures::FileType;
 use objectscript_core::workspace::ProjectState;
 use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tower_lsp::lsp_types::Url;
 use tree_sitter::Parser;
@@ -142,7 +142,7 @@ impl BackendTester {
                     None
                 };
                 let routine_name = if filetype == FileType::Routine {
-                    get_routine_name_from_root(code.as_str(), tree.root_node())
+                    get_routine_name_from_root(code.as_str(), tree.root_node(), Path::new(path))
                 } else {
                     None
                 };

@@ -3,7 +3,7 @@
 ## Status
 
 **Status**: Active Development  
-**Last Updated**: 2026-02-26  
+**Last Updated**: 2026-04-17  
 **Authors**: Repository maintainers
 
 ---
@@ -31,6 +31,7 @@ Developers working with InterSystems ObjectScript lack modern IDE features when 
 | G4 | Work with any LSP-compatible editor | Editor independence is a key differentiator |
 | G5 | Handle ObjectScript scoping rules (ProcedureBlock) | Correctness requires language-specific semantics |
 | G6 | Expose class-level dependency analysis through LSP | Enable tooling features beyond navigation (impact, graphing, audits) |
+| G7 | Expose dotted-DO routine refactors through standard LSP code actions | Make routine modernization available without editor-specific logic |
 
 ### Non-Goals
 
@@ -66,7 +67,8 @@ Build a Rust-based Language Server implementing LSP over stdio, using Tree-sitte
 │                                     │  │LocalSemanticModel │   │  │
 │  ┌─────────────────────────────┐   │  │  OverrideIndex    │   │  │
 │  │  Tree-sitter Parsers        │   │  │  ScopeTree        │   │  │
-│  │  (.cls, .inc)               │   │  └──────────────────┘   │  │
+│  │ (.cls, .inc, .rtn, .mac,    │   │  └──────────────────┘   │  │
+│  │              .int)          │   │                         │  │
 │  └─────────────────────────────┘   └─────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -162,7 +164,25 @@ The parser integration was updated to match current `tree-sitter-objectscript` n
 
 **Evidence**: `src/method.rs`, `src/common.rs`, `src/variable.rs`, `src/workspace.rs`
 
-#### 7. Custom LSP Request for Dependency Data
+#### 7. Preview-First Refactor Planning for Code Actions
+
+Routine dotted-DO refactors are planned in the workspace layer and applied through LSP edits:
+
+- `ProjectData::refactor_document(&Url) -> Option<String>` computes a refactored routine text for one tracked document.
+- `ProjectData::refactor() -> Vec<(String, Url)>` computes refactored text for all changed routine documents in the workspace.
+- `textDocument/codeAction` converts those planned changes into:
+  - a document-scoped `WorkspaceEdit` for the current routine file
+  - a workspace-scoped command that calls `workspace/applyEdit`
+- The server's in-memory document state is refreshed afterward by normal `didChange` notifications for open files and `didChangeWatchedFiles` refreshes for tracked files updated on disk.
+
+**Rationale**:
+- Avoid pre-mutating server-side document state before the editor has accepted the edit.
+- Keep one source of truth for the dotted-DO transformation in the workspace layer.
+- Support both "this document" and "entire workspace" refactor entry points without editor-specific logic.
+
+**Evidence**: `crates/objectscript-core/src/workspace.rs`, `src/lsp.rs`
+
+#### 8. Custom LSP Request for Dependency Data
 
 Dependency data is exposed through a custom request, `objectscript/dependencies`, registered with `tower-lsp` custom method support.
 
@@ -188,16 +208,13 @@ Response shape:
 #### Workspace Indexing
 
 ```
-1. Walk directory for .cls files
+1. Walk directory for `.cls`, `.inc`, `.rtn`, `.mac`, and `.int` files
 2. For each file:
    a. Parse with Tree-sitter
-   b. Extract class name
+   b. Extract class name or routine name
    c. Call add_document():
-      - Create Class struct via initial_build()
-      - Create ClassGlobalSymbol
-      - For each method:
-        - If public: add to GlobalSemanticModel
-        - If private: add to LocalSemanticModel
+      - For classes: create a `Class` via `initial_build()`, add a `ClassGlobalSymbol`, and register methods
+      - For routines: create a `Routine`, build procedures/subroutines, and register routine symbols
 3. Call build_inheritance_and_variables():
    a. Recompute imports/extends for each document
    b. Run class_keyword_inheritance() (DFS)
@@ -233,6 +250,22 @@ Response shape:
 4. Read dependency trackers from ProjectData
 5. Map internal tracker model to LSP response schema
 6. Return class dependency payload
+```
+
+#### Dotted-DO Refactor
+
+```
+1. Editor requests `textDocument/codeAction`
+2. LSP resolves the owning workspace and current document snapshot
+3. For a routine document:
+   a. `ProjectState::refactor_document(&uri)` computes refactored text
+   b. LSP returns a preferred `refactor.rewrite` code action with a whole-document edit
+4. For a workspace refactor:
+   a. LSP returns a code action backed by `workspace/executeCommand`
+   b. `executeCommand` calls `ProjectState::refactor()` to collect changed routine texts
+   c. LSP sends a multi-file `workspace/applyEdit`
+5. Editor applies the edit(s)
+6. LSP updates in-memory state through `didChange` / `didChangeWatchedFiles`
 ```
 
 ---
@@ -309,6 +342,7 @@ Response shape:
 | Dependency tracker extraction | Returns expected class/method/variable/oref/sql edges |
 | Incremental parse | Editing doesn't corrupt semantic model |
 | Inheritance | Class keyword inheritance computed correctly |
+| Dotted-DO refactor | Returns correct document/workspace edits without mutating cached text first |
 
 ---
 
@@ -333,6 +367,8 @@ Response shape:
 - [x] Go-to-definition for variables
 - [x] Go-to-implementation for methods
 - [x] Custom dependency endpoint (`objectscript/dependencies`)
+- [x] Document-scoped dotted-DO refactor code action
+- [x] Workspace-scoped dotted-DO refactor command/code action
 - [ ] Find references
 - [ ] Document symbols
 - [ ] Workspace symbols
@@ -341,8 +377,7 @@ Response shape:
 
 - [ ] Properties and parameters
 - [ ] Diagnostics (undefined variables)
-- [ ] Improve `.inc` file support completeness
-- [ ] Re-enable `.mac` file support when grammar support is ready
+- [ ] Improve routine semantic coverage beyond procedures/subroutines/variables
 - [ ] Formatting
 
 ---

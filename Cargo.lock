@@ -832,9 +832,9 @@ checksum = "c4013970217383f67b18aef68f6fb2e8d409bc5755227092d32efb0422ba24b8"
 
 [[package]]
 name = "tree-sitter-objectscript"
-version = "1.7.7"
+version = "1.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f7f1b0b457074b03e064a3031671e3b8e65a331afda627d1bc73801d4dc367"
+checksum = "0e4453bd7ebf2d0e24bac74c70bffee6c6ba585525e05dc2efbd7e7161fc0c58"
 dependencies = [
  "cc",
  "tree-sitter",

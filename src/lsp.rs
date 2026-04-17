@@ -9,24 +9,31 @@ use objectscript_core::parse_structures::FileType;
 use objectscript_core::workspace::ProjectState;
 use parking_lot::RwLock;
 use serde_json;
+use serde_json::Value;
+use std::collections::HashMap;
 use std::process::exit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::request::{GotoImplementationParams, GotoImplementationResponse};
 use tower_lsp::lsp_types::{
-    CodeActionProviderCapability, DidChangeTextDocumentParams,
-    DidChangeWatchedFilesRegistrationOptions, DidOpenTextDocumentParams, FileSystemWatcher,
-    GlobPattern, GotoDefinitionParams, GotoDefinitionResponse, ImplementationProviderCapability,
+    CodeAction, CodeActionKind, CodeActionOptions, CodeActionParams,
+    CodeActionProviderCapability, CodeActionResponse, CodeActionTriggerKind, Command,
+    DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
+    DidChangeWatchedFilesRegistrationOptions, DidOpenTextDocumentParams, ExecuteCommandOptions,
+    ExecuteCommandParams, FileChangeType, FileSystemWatcher, GlobPattern,
+    GotoDefinitionParams, GotoDefinitionResponse, ImplementationProviderCapability,
     InitializeParams, InitializeResult, InitializedParams, Location, MessageType, OneOf,
-    Registration, ServerCapabilities, ServerInfo, TextDocumentClientCapabilities,
-    TextDocumentSyncCapability, TextDocumentSyncKind, WatchKind,
+    Position, Range, Registration, ServerCapabilities, ServerInfo,
+    TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit,
+    WatchKind, WorkspaceEdit,
 };
 use tower_lsp::LanguageServer;
 use tree_sitter::{InputEdit, Tree};
 
 static ENABLE_SNIPPETS: AtomicBool = AtomicBool::new(false);
 static CLIENT_CAPABILITIES: RwLock<Option<TextDocumentClientCapabilities>> = RwLock::new(None);
+const REFACTOR_WORKSPACE_COMMAND: &str = "objectscript.refactorWorkspaceDottedDo";
 
 fn set_client_text_document(text_document: Option<TextDocumentClientCapabilities>) {
     let mut data = CLIENT_CAPABILITIES.write();
@@ -38,18 +45,102 @@ pub fn get_client_capabilities() -> Option<TextDocumentClientCapabilities> {
     data.clone()
 }
 
+fn file_type_from_path(path: &str) -> Option<FileType> {
+    if path.ends_with(".cls") {
+        Some(FileType::Cls)
+    } else if path.ends_with(".inc")
+        || path.ends_with(".rtn")
+        || path.ends_with(".mac")
+        || path.ends_with(".int")
+    {
+        Some(FileType::Routine)
+    } else {
+        None
+    }
+}
+
+fn refactor_kind_requested(only: Option<&Vec<CodeActionKind>>) -> bool {
+    only.map(|requested| {
+        requested
+            .iter()
+            .any(|kind| CodeActionKind::REFACTOR_REWRITE.as_str().starts_with(kind.as_str()))
+    })
+    .unwrap_or(true)
+}
+
+fn full_document_range(text: &str) -> Range {
+    let line = text.as_bytes().iter().filter(|&&byte| byte == b'\n').count() as u32;
+    let last_line_start = text.rfind('\n').map(|idx| idx + 1).unwrap_or(0);
+    let character = text[last_line_start..].encode_utf16().count() as u32;
+
+    Range {
+        start: Position::new(0, 0),
+        end: Position::new(line, character),
+    }
+}
+
+fn build_document_refactor_edit(
+    project: &ProjectState,
+    uri: &tower_lsp::lsp_types::Url,
+    content: &str,
+) -> Option<WorkspaceEdit> {
+    let updated_content = project.refactor_document(uri)?;
+    let mut changes = HashMap::new();
+    changes.insert(
+        uri.clone(),
+        vec![TextEdit::new(
+            full_document_range(content),
+            updated_content,
+        )],
+    );
+    Some(WorkspaceEdit::new(changes))
+}
+
+fn collect_workspace_refactor_changes(
+    project: &ProjectState,
+) -> HashMap<tower_lsp::lsp_types::Url, Vec<TextEdit>> {
+    let mut changes = HashMap::new();
+
+    for (updated_content, url) in project.refactor() {
+        let Some((_, content, _, _)) = project.get_document_info(&url) else {
+            continue;
+        };
+
+        changes.insert(
+            url.clone(),
+            vec![TextEdit::new(
+                full_document_range(content.as_str()),
+                updated_content,
+            )],
+        );
+    }
+
+    changes
+}
+
+fn command_uri_argument(arguments: &[Value]) -> Option<tower_lsp::lsp_types::Url> {
+    let first = arguments.first()?;
+    let uri = serde_json::from_value::<String>(first.clone()).ok()?;
+    tower_lsp::lsp_types::Url::parse(uri.as_str()).ok()
+}
+
 fn build_caps(cfg: &Config) -> ServerCapabilities {
     ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(
             TextDocumentSyncKind::INCREMENTAL,
         )),
         definition_provider: Some(OneOf::Left(true)),
-        references_provider: Some(OneOf::Left(true)),
         implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
         document_formatting_provider: cfg.enable_formatting.then_some(OneOf::Left(true)),
-        document_symbol_provider: Some(OneOf::Left(true)),
-        workspace_symbol_provider: Some(OneOf::Left(true)),
-        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
+            code_action_kinds: Some(vec![CodeActionKind::REFACTOR_REWRITE]),
+            resolve_provider: Some(false),
+            work_done_progress_options: Default::default(),
+        })),
+        execute_command_provider: Some(ExecuteCommandOptions {
+            commands: vec![REFACTOR_WORKSPACE_COMMAND.to_string()],
+            work_done_progress_options: Default::default(),
+        }),
         experimental: Some(serde_json::json!({
             "objectscriptDependenciesProvider": true
         })),
@@ -168,6 +259,145 @@ impl LanguageServer for BackendWrapper {
             }
         }
         successful_exit("LSP", "initialized");
+    }
+
+    async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
+        if !refactor_kind_requested(params.context.only.as_ref()) {
+            return Ok(None);
+        }
+
+        let uri = params.text_document.uri;
+        let Some(project) = self.0.get_project_from_document_url(&uri) else {
+            return Ok(None);
+        };
+
+        let mut actions = Vec::new();
+        if file_type_from_path(uri.path()) == Some(FileType::Routine) {
+            let Some((_, content, _, tree)) = project.get_document_info(&uri) else {
+                return Ok(None);
+            };
+
+            if !tree.root_node().has_error() {
+                if let Some(edit) =
+                    build_document_refactor_edit(project.as_ref(), &uri, content.as_str())
+                {
+                    actions.push(
+                        CodeAction {
+                            title: "Refactor dotted DO statements in this document".to_string(),
+                            kind: Some(CodeActionKind::REFACTOR_REWRITE),
+                            diagnostics: None,
+                            edit: Some(edit),
+                            command: None,
+                            is_preferred: Some(true),
+                            disabled: None,
+                            data: None,
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+
+        if params.context.trigger_kind != Some(CodeActionTriggerKind::AUTOMATIC) {
+            actions.push(
+                CodeAction {
+                    title: "Refactor dotted DO statements in workspace".to_string(),
+                    kind: Some(CodeActionKind::REFACTOR_REWRITE),
+                    diagnostics: None,
+                    edit: None,
+                    command: Some(Command {
+                        title: "Refactor dotted DO statements in workspace".to_string(),
+                        command: REFACTOR_WORKSPACE_COMMAND.to_string(),
+                        arguments: Some(vec![Value::String(uri.to_string())]),
+                    }),
+                    is_preferred: None,
+                    disabled: None,
+                    data: None,
+                }
+                .into(),
+            );
+        }
+
+        if actions.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(actions))
+        }
+    }
+
+    async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
+        for change in params.changes {
+            let Some(file_type) = file_type_from_path(change.uri.path()) else {
+                continue;
+            };
+            if change.typ == FileChangeType::DELETED {
+                continue;
+            }
+
+            let Some(project) = self.0.get_project_from_document_url(&change.uri) else {
+                continue;
+            };
+            let Ok(path) = change.uri.to_file_path() else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            let version = project
+                .get_document_info(&change.uri)
+                .map(|(_, _, version, _)| version)
+                .unwrap_or(0);
+
+            project.handle_document_opened(change.uri, text, file_type, version);
+        }
+    }
+
+    async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
+        if params.command != REFACTOR_WORKSPACE_COMMAND {
+            return Ok(None);
+        }
+
+        let Some(uri) = command_uri_argument(params.arguments.as_slice()) else {
+            self.0
+                .client
+                .log_message(
+                    MessageType::ERROR,
+                    "Workspace refactor command is missing a document URI argument.",
+                )
+                .await;
+            return Ok(None);
+        };
+        let Some(project) = self.0.get_project_from_document_url(&uri) else {
+            return Ok(None);
+        };
+
+        let changes = collect_workspace_refactor_changes(project.as_ref());
+        if changes.is_empty() {
+            self.0
+                .client
+                .log_message(
+                    MessageType::INFO,
+                    "No dotted DO statements were found to refactor in this workspace.",
+                )
+                .await;
+            return Ok(None);
+        }
+
+        let response = self.0.client.apply_edit(WorkspaceEdit::new(changes)).await?;
+        if !response.applied {
+            let reason = response
+                .failure_reason
+                .unwrap_or_else(|| "Unknown failure".to_string());
+            self.0
+                .client
+                .log_message(
+                    MessageType::WARNING,
+                    format!("Workspace dotted DO refactor was not applied: {reason}"),
+                )
+                .await;
+        }
+
+        Ok(None)
     }
 
     async fn goto_definition(
@@ -714,4 +944,54 @@ impl LanguageServer for BackendWrapper {
     }
 
     // async fn did_close(&self, params: DidCloseTextDocumentParams) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend_testing::BackendTester;
+    use objectscript_core::workspace::ProjectState;
+    use std::env;
+    use std::path::PathBuf;
+    use tower_lsp::lsp_types::Url;
+
+    async fn setup_backend_and_workspace(project_root: PathBuf) -> (BackendTester, Url) {
+        let state = ProjectState::new();
+        if state
+            .project_root_path
+            .set(Some(project_root.clone()))
+            .is_err()
+        {
+            eprintln!("failed to set the root path");
+        }
+        let backend = BackendTester::new();
+        let uri = Url::from_file_path(project_root).unwrap();
+        backend.add_project(uri.clone(), state);
+        let _ = backend.index_workspace(&uri).await;
+        (backend, uri)
+    }
+
+    #[test]
+    fn build_document_refactor_edit_returns_none_when_no_change() {
+        let state = ProjectState::new();
+        let uri = Url::parse("file:///tmp/example.mac").unwrap();
+        let content = "ROUTINE test\n\nmain\n quit\n";
+        state.handle_document_opened(uri.clone(), content.to_string(), FileType::Routine, 1);
+        assert!(build_document_refactor_edit(&state, &uri, content).is_none());
+    }
+
+    #[tokio::test]
+    async fn collect_workspace_refactor_changes_finds_routine_edits() {
+        let project_root = env::current_dir()
+            .unwrap()
+            .join("objectscript-tests")
+            .join("routines");
+        let test_mac_url = Url::from_file_path(project_root.join("test.mac")).unwrap();
+
+        let (backend, uri) = setup_backend_and_workspace(project_root).await;
+        let project = backend.get_project(&uri).expect("missing project state");
+        let changes = collect_workspace_refactor_changes(project.as_ref());
+
+        assert!(changes.contains_key(&test_mac_url));
+    }
 }

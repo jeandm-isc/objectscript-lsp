@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::ops::Range as CoreRange;
 use tower_lsp::lsp_types::{Position, Range as LspRange, Url};
 use tree_sitter::{Node, Point, Range as TsRange, Range, Tree};
+use std::path::Path;
 
 pub fn print_statements_exit_method_overrides_fn(
     method_name: &str,
@@ -385,10 +386,17 @@ pub fn find_class_definition(root: Node) -> Option<Node> {
     }
 }
 
-pub fn get_routine_name_from_root(content: &str, node: Node) -> Option<String> {
+
+fn name_from_path(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    Some(stem.replace('_', ""))
+}
+
+pub fn get_routine_name_from_root(content: &str, node: Node, path: &Path) -> Option<String> {
     let Some(routine_definition) = find_routine_definition(node) else {
-        generic_exit_statements("COMMON (no struct)", "get_routine_name_from_root");
-        return None;
+        eprintln!("No routine header, checking for compiled header"); 
+        let routine_name = name_from_path(path);
+        return routine_name;
     };
     let Some(name_node) = get_node_children(routine_definition)
         .into_iter()

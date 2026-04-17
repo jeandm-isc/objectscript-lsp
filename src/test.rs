@@ -619,41 +619,24 @@ heyyy() methodimpl {
 
         let (backend, uri) = setup_backend_and_workspace(routines_root).await;
         let project_state = backend.get_project(&uri).expect("missing project state");
-        let mut project_data = project_state.data.write();
-        project_data.refactor();
-        let (_, content, _, tree ) = project_data.get_document_info(&test_mac_url).unwrap();
-        std::fs::write(&actual_result_path, content).unwrap();
+        let project_data = project_state.data.read();
+        let refactored = project_data
+            .refactor()
+            .into_iter()
+            .find_map(|(content, url)| (url == test_mac_url).then_some(content))
+            .expect("missing planned refactor for test.mac");
+        let tree = parse_routine(refactored.as_str());
+        std::fs::write(&actual_result_path, &refactored).unwrap();
         let contents = std::fs::read_to_string("objectscript-tests/routines/test-expected-one.mac").unwrap();
         let expected_tree = parse_routine(contents.as_str());
         let content2 = std::fs::read_to_string(&test_mac_path).unwrap();
         let result = refactor_old_dotted_do_commands(content2.as_str());
         std::fs::write(&actual_result_two_path, result).unwrap();
-        // println!("{}", pretty_print_tree(&tree, content.as_str()));
-
-
-        // println!("{}", pretty_print_tree(&expected_tree, contents.as_str()));
-
         assert_eq!(
             tree.root_node().to_sexp(),
             expected_tree.root_node().to_sexp(),
         );
-        
-        // for (_,doc) in project_data.documents.iter() {
-        //     if doc.routine_name.is_some() {
-        //         let old_version = doc.tree.clone();
-        //         let refactored_version = refactor_old_dotted_do_commands(doc.content.as_str());
-        //         let refactored_tree = parse_routine(refactored_version.as_str());
-        //         assert_eq!(
-        //             refactored_tree.root_node().to_sexp(),
-        //             old_version.root_node().to_sexp(),
-        //         );
-        //     }
-        // }
-        // let gsm = project_data.global_semantic_model.clone();
-        // for (routine_name, routine_id) in project_data.routines.iter() {
-        //     let routine = gsm.get_routine(routine_id.0).unwrap();
-            
-        // }
+
     }
 
     #[test]

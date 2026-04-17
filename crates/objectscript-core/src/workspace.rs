@@ -24,7 +24,7 @@ use crate::scope_structures::{
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tower_lsp::lsp_types::Url;
 use tree_sitter::{Node, Parser, Point, Range, Tree};
@@ -188,12 +188,33 @@ impl ProjectData {
         false
     }
 
-    pub fn refactor(&mut self) {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
-            .expect("Error loading ObjectScript routine grammar");
+    pub fn refactor_document(&self, url: &Url) -> Option<String> {
+        let (filetype, content) = {
+            let Some(document) = self.get_document(url) else {
+                eprintln!(
+                    "Tried to refactor document {:?}, but it does not exist ",
+                    url.path()
+                );
+                return None;
+            };
+            (
+                document.file_type.clone(),
+                document.content.clone(),
+            )
+        };
 
+        if filetype != FileType::Routine {
+            return None;
+        }
+        let updated_content = refactor_old_dotted_do_commands(content.as_str());
+        if content == updated_content.as_str() {
+            None
+        } else {
+            Some(updated_content)
+        }
+    }
+
+    pub fn refactor(&self) -> Vec<(String, Url)> {
         let routine_urls: Vec<Url> = self
             .documents
             .iter()
@@ -201,30 +222,14 @@ impl ProjectData {
                 (document.file_type == FileType::Routine).then_some(url.clone())
             })
             .collect();
-
+        let mut changed = Vec::new();
         for url in routine_urls {
-            let (original_content, version, routine_name) = {
-                let Some(document) = self.get_document(&url) else {
-                    continue;
-                };
-                (
-                    document.content.clone(),
-                    document.version.unwrap_or(0),
-                    document.routine_name.clone(),
-                )
-            };
-            let updated_content = refactor_old_dotted_do_commands(&original_content);
-
-            let Some(tree) = parser.parse(updated_content.as_str(), None) else {
-                eprintln!(
-                    "Error parsing updated document for routine: {:?}",
-                    routine_name
-                );
+            let Some(refactored) = self.refactor_document(&url) else {
                 continue;
             };
-
-            self.update_document(url, tree, FileType::Routine, version, &updated_content);
+            changed.push((refactored, url));
         }
+        changed
     }
 
     /// Parse and register a new document, initializing semantic + symbol state for `.cls` files.
@@ -500,8 +505,8 @@ impl ProjectData {
         content: &str,
     ) {
         start_of_function("ProjectData", "update_document");
-        if file_type == FileType::Routine {
-            let Some(routine_name) = get_routine_name_from_root(content, tree.root_node()) else {
+        if file_type == FileType::Routine {  
+            let Some(routine_name) = get_routine_name_from_root(content, tree.root_node(),Path::new(url.path())) else {
                 eprintln!(
                     "Warning: Failed to get routine name from root node for file with content: {:?}",
                     content
@@ -3867,13 +3872,13 @@ impl ProjectState {
             }
         };
 
-        println!(
+        eprintln!(
             "IN HANDLE_DOCUMENT_OPENED: {:?}",
             tree.root_node().named_child(0)
         );
 
         if file_type == FileType::Routine {
-            let Some(routine_name) = get_routine_name_from_root(&text, tree.root_node()) else {
+            let Some(routine_name) = get_routine_name_from_root(&text, tree.root_node(),Path::new(url.path())) else {
                 generic_exit_statements("ProjectState", "handle_document_opened");
                 return;
             };
@@ -3971,9 +3976,12 @@ impl ProjectState {
             .update_document(url, tree, file_type, version, content);
     }
 
-    pub fn refactor(&self) {
-        self.data.write().refactor();
+    pub fn refactor_document(&self, url: &Url) -> Option<String> {
+        self.data.read().refactor_document(url)
+    }
 
+    pub fn refactor(&self) -> Vec<(String, Url)> {
+        self.data.read().refactor()
     }
 
     /// Return the project root path, if initialized.

@@ -7,14 +7,15 @@
 ObjectScript LSP is a Language Server Protocol implementation for InterSystems ObjectScript, designed to provide IDE features for any editor supporting LSP (VS Code, Zed, Neovim, etc.).
 
 **Core Features:**
-- **Diagnostics**: Find undefined variables and symbol references
 - **Go-to-Definition**: Navigate to variable and symbol definitions
 - **Go-to-Implementation**: Find method overrides in subclasses
 - **Inheritance Tracking**: Track which methods are overridden and by which subclasses
 - **Dependency Tracking API**: Expose class dependency edges through `objectscript/dependencies`
+- **Routine Refactor Code Actions**: Rewrite dotted `DO` statements for a single routine or an entire workspace
 
 **Planned Features:**
-- Formatting: Convert dotted statements to block format
+- Diagnostics: Find undefined variables and symbol references
+- Formatting: Additional formatting support beyond the dotted-DO refactor
 - Strict mode with explicit variable declarations
 - Properties, parameters, relationships, queries, indexes, and other class members
 
@@ -79,7 +80,8 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
                               ▼                        ▼
                     ┌─────────────────┐     ┌─────────────────┐
                     │ Source Files    │     │ Tree-sitter     │
-                    │ (.cls,.inc)     │     │ Parsing         │
+                    │ (.cls,.inc,     │     │ Parsing         │
+                    │ .rtn,.mac,.int) │     │                 │
                     └─────────────────┘     └─────────────────┘
 ```
 
@@ -103,6 +105,7 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 | Use Tree-sitter | Incremental parsing enables real-time updates |
 | Separate Global/Local Semantic Models | Isolate public (workspace-wide) from private (document-local) symbols |
 | Build Override Index | Enable efficient "find implementations" across inheritance hierarchy |
+| Preview refactor edits before applying | Keep editor buffers and server cache synchronized during code actions |
 
 ### 4.2 Quality Approach
 
@@ -127,9 +130,11 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 │  - initialize   │  - BackendWrapper│  - ProjectData             │
 │  - didOpen      │  - Backend      │  - GlobalSemanticModel      │
 │  - didChange    │  - projects map │  - LocalSemanticModel       │
-│  - gotoDefinition│               │  - OverrideIndex            │
-│  - gotoImplementation│            │  - ScopeTree                │
-│  - objectscript/dependencies│     │  - dependency_trackers      │
+│  - codeAction   │                 │  - OverrideIndex            │
+│  - executeCommand│                │  - ScopeTree                │
+│  - gotoDefinition│               │  - dependency_trackers      │
+│  - gotoImplementation│            │  - refactor planning        │
+│  - objectscript/dependencies│     │                             │
 └─────────────────┴─────────────────┴─────────────────────────────┘
 ```
 
@@ -167,9 +172,9 @@ GlobalSemanticModel
 2. LSP creates `ProjectState` for each workspace
 3. Editor sends `initialized`
 4. LSP spawns background task to index each workspace
-5. For each `.cls`/`.inc` file:
+5. For each `.cls`/`.inc`/`.rtn`/`.mac`/`.int` file:
    - Parse with Tree-sitter
-   - Extract class/method/variable definitions
+   - Extract class or routine definitions
    - Add to ProjectData
 6. Build inheritance relationships and override index
 7. Rebuild dependency trackers for each active class
@@ -192,7 +197,16 @@ GlobalSemanticModel
 5. Lookup in ScopeTree (private) or GlobalSemanticModel (public)
 6. Return location(s) to editor
 
-### 6.4 Dependency Request Flow
+### 6.4 Dotted-DO Refactor Flow
+
+1. Editor requests `textDocument/codeAction`
+2. LSP asks `ProjectState` for a preview refactor for the current routine document
+3. For document refactors, LSP returns a `WorkspaceEdit`
+4. For workspace refactors, LSP returns a command and later calls `workspace/applyEdit`
+5. Editor applies the edit
+6. LSP refreshes cached documents from `didChange` or `didChangeWatchedFiles`
+
+### 6.5 Dependency Request Flow
 
 1. Editor sends custom request `objectscript/dependencies(uri, className?)`
 2. Backend resolves workspace from `uri`
@@ -221,7 +235,9 @@ GlobalSemanticModel
 │                            ▼        │
 │                    ┌─────────────┐  │
 │                    │ Workspace   │  │
-│                    │ (.cls files)│  │
+│                    │ (.cls/.inc/ │  │
+│                    │ .rtn/.mac/  │  │
+│                    │ .int files) │  │
 │                    └─────────────┘  │
 └─────────────────────────────────────┘
 ```
@@ -261,7 +277,11 @@ The `OverrideIndex` tracks:
 
 Inheritance direction (`left` vs `right`) determines conflict resolution.
 
-### 8.4 Logging and Debugging
+### 8.4 Preview-Based Refactor Synchronization
+
+Routine refactors are computed as proposed text changes in `ProjectState` and only applied after the editor accepts a code action. This avoids mutating the server's cached document state ahead of the client buffer, which would otherwise make subsequent incremental `didChange` edits unsafe to apply.
+
+### 8.5 Logging and Debugging
 
 All major functions use structured logging via helper functions:
 - `start_of_function(module, fn_name)`: Entry logging
@@ -269,7 +289,7 @@ All major functions use structured logging via helper functions:
 - `generic_exit_statements(module, fn_name)`: Early return logging
 - `generic_skipping_statements(fn_name, value, context)`: Skip item logging
 
-### 8.5 Dependency Tracker Model
+### 8.6 Dependency Tracker Model
 
 Dependency edges are recomputed from current semantic state and syntax trees after each build pass:
 - `class_dependencies`: inherited and imported classes
@@ -360,7 +380,7 @@ Quality
 
 | Item | Description | Priority |
 |------|-------------|----------|
-| TD-1 | `.inc` support is still partial and `.mac` support is currently disabled | High |
+| TD-1 | Routine semantic coverage is narrower than class coverage, especially outside procedures/subroutines/variable analysis | High |
 | TD-2 | Properties, parameters not implemented | Medium |
 | TD-3 | No diagnostic publishing yet | Medium |
 | TD-4 | Limited error recovery in semantic building | Low |
@@ -384,7 +404,7 @@ Quality
 
 ## Assumptions
 
-1. `.cls` files are the primary focus; `.inc` support is secondary and `.mac` support is disabled
+1. Class support is currently broader than routine support, but `.inc`, `.rtn`, `.mac`, and `.int` files are indexed and can participate in dotted-DO refactor actions
 2. Single workspace per project (no multi-root workspace support yet)
 3. All files are UTF-8 encoded
 4. Editor sends incremental text changes (not full file on each edit)
