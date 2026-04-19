@@ -345,7 +345,7 @@ impl Backend {
                     None
                 };
                 let routine_name = if filetype == FileType::Routine {
-                    get_routine_name_from_root(code.as_str(), tree.root_node(),path)
+                    get_routine_name_from_root(code.as_str(), tree.root_node(), path)
                 } else {
                     None
                 };

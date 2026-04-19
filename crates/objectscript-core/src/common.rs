@@ -8,9 +8,9 @@ use crate::scope_tree::ScopeTree;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range as CoreRange;
-use tower_lsp::lsp_types::{Position, Range as LspRange, Url};
-use tree_sitter::{Node, Point, Range as TsRange, Range, Tree};
 use std::path::Path;
+use tower_lsp::lsp_types::{Position, Range as LspRange, Url};
+use tree_sitter::{Node, Point, Range as TsRange, Range, Tree, TreeCursor};
 
 pub fn print_statements_exit_method_overrides_fn(
     method_name: &str,
@@ -29,7 +29,6 @@ pub fn print_statements_exit_method_overrides_fn(
 }
 
 pub fn point_to_lsp_position(text: &str, p: Point) -> Position {
-    // start_of_function("COMMON (no struct)", "point_to_lsp_position");
     let starts = line_starts(text);
     let (line_start, _line_end_incl, line_end_excl) = line_bounds(text, &starts, p.row);
 
@@ -386,7 +385,6 @@ pub fn find_class_definition(root: Node) -> Option<Node> {
     }
 }
 
-
 fn name_from_path(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
     Some(stem.replace('_', ""))
@@ -394,7 +392,7 @@ fn name_from_path(path: &Path) -> Option<String> {
 
 pub fn get_routine_name_from_root(content: &str, node: Node, path: &Path) -> Option<String> {
     let Some(routine_definition) = find_routine_definition(node) else {
-        eprintln!("No routine header, checking for compiled header"); 
+        eprintln!("No routine header, checking for compiled header");
         let routine_name = name_from_path(path);
         return routine_name;
     };
@@ -1129,7 +1127,7 @@ fn method_arg_ranges(node: Node) -> Vec<Range> {
 
 /// Extracts `(class_or_receiver, method_name)` from `$METHOD(...)` / `$CLASSMETHOD(...)`.
 ///
-/// In tree-sitter-objectscript `1.7.7` UDL, dynamic method functions are surfaced as
+/// In tree-sitter-objectscript UDL, dynamic method functions are surfaced as
 /// `dollar_method` with `method_arg` children instead of the older `class_name` / `method_name`
 /// child layout. We support that updated shape first, then fall back to older layouts to remain
 /// compatible with earlier grammar versions.
@@ -1672,4 +1670,36 @@ pub fn build_method_calls_from_unresolved(
         .collect();
     successful_exit("COMMON (no struct)", "build_method_calls_from_unresolved");
     new_sites
+}
+
+pub fn collect_error_nodes<'tree>(root: Node<'tree>) -> Vec<Node<'tree>> {
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    visit_errors(root, &mut cursor, &mut out);
+    out
+}
+
+fn visit_errors<'tree>(
+    node: Node<'tree>,
+    cursor: &mut TreeCursor<'tree>,
+    out: &mut Vec<Node<'tree>>,
+) {
+    if !node.has_error() && !node.is_error() && !node.is_missing() {
+        return;
+    }
+
+    if node.is_error() || node.is_missing() {
+        out.push(node);
+    }
+
+    if cursor.goto_first_child() {
+        loop {
+            let child = cursor.node();
+            visit_errors(child, cursor, out);
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+        cursor.goto_parent();
+    }
 }

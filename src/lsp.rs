@@ -1,4 +1,5 @@
 use crate::server::BackendWrapper;
+use objectscript_core::common::collect_error_nodes;
 use objectscript_core::common::{
     advance_point, generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
     get_string_at_byte_range, method_name_from_identifier_node, point_to_byte, position_to_point,
@@ -17,23 +18,37 @@ use std::sync::Arc;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::request::{GotoImplementationParams, GotoImplementationResponse};
 use tower_lsp::lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOptions, CodeActionParams,
-    CodeActionProviderCapability, CodeActionResponse, CodeActionTriggerKind, Command,
-    DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidChangeWatchedFilesRegistrationOptions, DidOpenTextDocumentParams, ExecuteCommandOptions,
-    ExecuteCommandParams, FileChangeType, FileSystemWatcher, GlobPattern,
-    GotoDefinitionParams, GotoDefinitionResponse, ImplementationProviderCapability,
-    InitializeParams, InitializeResult, InitializedParams, Location, MessageType, OneOf,
-    Position, Range, Registration, ServerCapabilities, ServerInfo,
+    CodeAction, CodeActionKind, CodeActionOptions, CodeActionParams, CodeActionProviderCapability,
+    CodeActionResponse, CodeActionTriggerKind, Command, Diagnostic, DiagnosticOptions,
+    DiagnosticServerCapabilities, DiagnosticSeverity, DidChangeTextDocumentParams,
+    DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
+    DidOpenTextDocumentParams, DocumentDiagnosticParams, DocumentDiagnosticReport,
+    DocumentDiagnosticReportResult, ExecuteCommandOptions, ExecuteCommandParams, FileChangeType,
+    FileSystemWatcher, FullDocumentDiagnosticReport, GlobPattern, GotoDefinitionParams,
+    GotoDefinitionResponse, ImplementationProviderCapability, InitializeParams, InitializeResult,
+    InitializedParams, Location, MessageType, OneOf, Position, Range, Registration,
+    RelatedFullDocumentDiagnosticReport, ServerCapabilities, ServerInfo,
     TextDocumentClientCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit,
     WatchKind, WorkspaceEdit,
 };
 use tower_lsp::LanguageServer;
 use tree_sitter::{InputEdit, Tree};
+use crate::common::{diagnostic_message};
 
 static ENABLE_SNIPPETS: AtomicBool = AtomicBool::new(false);
 static CLIENT_CAPABILITIES: RwLock<Option<TextDocumentClientCapabilities>> = RwLock::new(None);
 const REFACTOR_WORKSPACE_COMMAND: &str = "objectscript.refactorWorkspaceDottedDo";
+
+fn empty_diagnostic_report() -> DocumentDiagnosticReportResult {
+    DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
+        related_documents: None,
+        full_document_diagnostic_report: FullDocumentDiagnosticReport {
+            result_id: None,
+            items: vec![],
+        },
+    })
+    .into()
+}
 
 fn set_client_text_document(text_document: Option<TextDocumentClientCapabilities>) {
     let mut data = CLIENT_CAPABILITIES.write();
@@ -61,15 +76,21 @@ fn file_type_from_path(path: &str) -> Option<FileType> {
 
 fn refactor_kind_requested(only: Option<&Vec<CodeActionKind>>) -> bool {
     only.map(|requested| {
-        requested
-            .iter()
-            .any(|kind| CodeActionKind::REFACTOR_REWRITE.as_str().starts_with(kind.as_str()))
+        requested.iter().any(|kind| {
+            CodeActionKind::REFACTOR_REWRITE
+                .as_str()
+                .starts_with(kind.as_str())
+        })
     })
     .unwrap_or(true)
 }
 
 fn full_document_range(text: &str) -> Range {
-    let line = text.as_bytes().iter().filter(|&&byte| byte == b'\n').count() as u32;
+    let line = text
+        .as_bytes()
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count() as u32;
     let last_line_start = text.rfind('\n').map(|idx| idx + 1).unwrap_or(0);
     let character = text[last_line_start..].encode_utf16().count() as u32;
 
@@ -88,10 +109,7 @@ fn build_document_refactor_edit(
     let mut changes = HashMap::new();
     changes.insert(
         uri.clone(),
-        vec![TextEdit::new(
-            full_document_range(content),
-            updated_content,
-        )],
+        vec![TextEdit::new(full_document_range(content), updated_content)],
     );
     Some(WorkspaceEdit::new(changes))
 }
@@ -135,6 +153,12 @@ fn build_caps(cfg: &Config) -> ServerCapabilities {
         code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
             code_action_kinds: Some(vec![CodeActionKind::REFACTOR_REWRITE]),
             resolve_provider: Some(false),
+            work_done_progress_options: Default::default(),
+        })),
+        diagnostic_provider: Some(DiagnosticServerCapabilities::Options(DiagnosticOptions {
+            identifier: None,
+            inter_file_dependencies: false,
+            workspace_diagnostics: false,
             work_done_progress_options: Default::default(),
         })),
         execute_command_provider: Some(ExecuteCommandOptions {
@@ -383,7 +407,11 @@ impl LanguageServer for BackendWrapper {
             return Ok(None);
         }
 
-        let response = self.0.client.apply_edit(WorkspaceEdit::new(changes)).await?;
+        let response = self
+            .0
+            .client
+            .apply_edit(WorkspaceEdit::new(changes))
+            .await?;
         if !response.applied {
             let reason = response
                 .failure_reason
@@ -398,6 +426,69 @@ impl LanguageServer for BackendWrapper {
         }
 
         Ok(None)
+    }
+
+    async fn diagnostic(
+        &self,
+        params: DocumentDiagnosticParams,
+    ) -> Result<DocumentDiagnosticReportResult> {
+        let uri = params.text_document.uri;
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let Some(project) = self.0.get_project_from_document_url(&uri) else {
+            self.0
+                .client
+                .log_message(MessageType::ERROR, "Failed to get project from document")
+                .await;
+            generic_exit_statements("LSP", "diagnostic");
+            return Ok(empty_diagnostic_report());
+        };
+        let doc_snapshot: Option<(String, Tree)> = {
+            let data = project.data.read();
+            data.documents
+                .get(&uri)
+                .map(|d| (d.content.clone(), d.tree.clone()))
+        };
+
+        let (content, tree) = match doc_snapshot {
+            Some(v) => v,
+            None => {
+                self.0
+                    .client
+                    .log_message(MessageType::ERROR, "Failed to get document")
+                    .await;
+                return Ok(empty_diagnostic_report());
+            }
+        };
+        let content = content.as_str();
+        let error_nodes = collect_error_nodes(tree.root_node());
+        
+        for node in error_nodes {
+            let lsp_range = ts_range_to_lsp_range(content, node.range());
+            let error_text = get_string_at_byte_range(content, node.byte_range()).unwrap_or(String::new());
+            let message = diagnostic_message(node, error_text.as_str()).unwrap_or(format!("Syntax Error: Unexpected {}", error_text));
+            
+            diagnostics.push(Diagnostic {
+                range: lsp_range,
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: None,
+                code_description: None,
+                source: None,
+                message,
+                related_information: None,
+                tags: None,
+                data: None,
+            })
+        }
+        Ok(
+            DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
+                related_documents: None,
+                full_document_diagnostic_report: FullDocumentDiagnosticReport {
+                    result_id: None,
+                    items: diagnostics,
+                },
+            })
+            .into(),
+        )
     }
 
     async fn goto_definition(

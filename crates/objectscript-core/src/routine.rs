@@ -4,8 +4,8 @@ use crate::common::{
     top_level_routine_statements,
 };
 use crate::parse_structures::{
-    PrivateProcedureId, PrivateSubroutineId, Procedure, PublicProcedureId, PublicSubroutineId,
-    OldDottedDoMatch, Routine, Subroutine,
+    OldDottedDoMatch, PrivateProcedureId, PrivateSubroutineId, Procedure, PublicProcedureId,
+    PublicSubroutineId, Routine, Subroutine,
 };
 use crate::procedure::initial_build_procedure;
 use crate::subroutine::initial_build_subroutine;
@@ -381,8 +381,7 @@ fn collect_dotted_block_lines(
 fn is_command_keyword(token: &str) -> bool {
     matches!(
         token,
-        "b"
-            | "break"
+        "b" | "break"
             | "c"
             | "close"
             | "d"
@@ -649,11 +648,7 @@ pub struct RefactorStep {
     */
 
 /// Given a Node, finds the smallest old-style dotted `Do` command within it.
-pub fn get_command_do(
-    root: Node,
-    language: Language,
-    content: &str,
-) -> Option<OldDottedDoMatch> {
+pub fn get_command_do(root: Node, language: Language, content: &str) -> Option<OldDottedDoMatch> {
     let query = Query::new(
         &language,
         "(command_do (keyword_do_old) (do_statement_after)?) @do_command",

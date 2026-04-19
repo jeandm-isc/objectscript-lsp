@@ -148,7 +148,10 @@ impl ProjectData {
         ))
     }
 
-    pub fn get_document_from_routine_name(&self, routine_name: String) -> Option<(FileType, String, i32, Tree)> {
+    pub fn get_document_from_routine_name(
+        &self,
+        routine_name: String,
+    ) -> Option<(FileType, String, i32, Tree)> {
         for document in self.documents.values() {
             if document.routine_name == Some(routine_name.clone()) {
                 let curr_version = document.version.unwrap_or(0);
@@ -197,10 +200,7 @@ impl ProjectData {
                 );
                 return None;
             };
-            (
-                document.file_type.clone(),
-                document.content.clone(),
-            )
+            (document.file_type.clone(), document.content.clone())
         };
 
         if filetype != FileType::Routine {
@@ -505,8 +505,10 @@ impl ProjectData {
         content: &str,
     ) {
         start_of_function("ProjectData", "update_document");
-        if file_type == FileType::Routine {  
-            let Some(routine_name) = get_routine_name_from_root(content, tree.root_node(),Path::new(url.path())) else {
+        if file_type == FileType::Routine {
+            let Some(routine_name) =
+                get_routine_name_from_root(content, tree.root_node(), Path::new(url.path()))
+            else {
                 eprintln!(
                     "Warning: Failed to get routine name from root node for file with content: {:?}",
                     content
@@ -3803,8 +3805,6 @@ impl ProjectData {
         results.sort_by(|a, b| a.0.cmp(&b.0));
         results
     }
-
-    
 }
 
 impl ProjectState {
@@ -3878,7 +3878,9 @@ impl ProjectState {
         );
 
         if file_type == FileType::Routine {
-            let Some(routine_name) = get_routine_name_from_root(&text, tree.root_node(),Path::new(url.path())) else {
+            let Some(routine_name) =
+                get_routine_name_from_root(&text, tree.root_node(), Path::new(url.path()))
+            else {
                 generic_exit_statements("ProjectState", "handle_document_opened");
                 return;
             };

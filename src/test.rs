@@ -625,13 +625,13 @@ heyyy() methodimpl {
             .expect("missing planned refactor for test.mac");
         let tree = parse_routine(refactored.as_str());
         std::fs::write(&actual_result_path, &refactored).unwrap();
-        let contents = std::fs::read_to_string("objectscript-tests/routines/test-expected-one.mac").unwrap();
+        let contents =
+            std::fs::read_to_string("objectscript-tests/routines/test-expected-one.mac").unwrap();
         let expected_tree = parse_routine(contents.as_str());
         assert_eq!(
             tree.root_node().to_sexp(),
             expected_tree.root_node().to_sexp(),
         );
-
     }
 
     #[test]
@@ -693,10 +693,7 @@ after
         let language = LANGUAGE_OBJECTSCRIPT_ROUTINE.into();
         let tree = parse_routine(contents.as_str());
 
-        let query = Query::new(  
-            &language,  
-            "(command_do (keyword_do_old)) @do_command"  
-        ).unwrap();
+        let query = Query::new(&language, "(command_do (keyword_do_old)) @do_command").unwrap();
         let mut cursor = QueryCursor::new();
         let match_count = cursor
             .matches(&query, tree.root_node(), contents.as_bytes())
@@ -705,10 +702,10 @@ after
         println!("match_count = {}", match_count);
 
         let mut captures = cursor.captures(&query, tree.root_node(), contents.as_bytes());
-        while let Some((mat, capture_index)) = captures.next() {  
-            let capture = mat.captures[*capture_index];  
-            println!("CAPTURE= {:?}", capture);  
-            // Use capture_name and capture.node  
+        while let Some((mat, capture_index)) = captures.next() {
+            let capture = mat.captures[*capture_index];
+            println!("CAPTURE= {:?}", capture);
+            // Use capture_name and capture.node
             let content = contents.as_str().get(capture.node.byte_range()).unwrap();
             println!("CONTENT = {:?}", content)
         }

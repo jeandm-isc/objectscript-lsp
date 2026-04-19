@@ -6,6 +6,7 @@ mod lsp;
 mod server;
 #[cfg(test)]
 mod test;
+mod common;
 
 #[tokio::main]
 async fn main() {
