@@ -1,7 +1,7 @@
 use crate::common;
 use crate::common::{
     find_return_type, generic_exit_statements, generic_skipping_statements, get_node_children,
-    get_string_at_byte_range, start_of_function, successful_exit,
+    get_string_at_byte_range,
 };
 use crate::parse_structures::{CodeMode, Language, Method, MethodType, ReturnType, Variable};
 use crate::variable::{build_variable_from_argument, build_variable_from_set_argument_rhs};
@@ -20,7 +20,6 @@ pub fn initial_build_method(
     method_type: MethodType,
     content: &str,
 ) -> Option<(Method, Range)> {
-    start_of_function("COMMON: no struct", "initial_build_method");
     let Some(method_name_node) = node.named_child(0) else {
         eprintln!("Couldn't get given Node's child at index 0");
         generic_exit_statements("COMMON: no struct", "initial_build_method");
@@ -98,7 +97,6 @@ pub fn initial_build_method(
         public_variables,
         method_type,
     );
-    successful_exit("COMMON: No struct", "initial_build_method");
     Some((method, method_range))
 }
 
@@ -143,7 +141,6 @@ impl Method {
         node: Node,
         content: &str,
     ) -> Vec<(Variable, Range, Vec<String>, Vec<(String, String)>)> {
-        start_of_function("Method", "build_method_variables_and_ref");
         let mut variables: Vec<(Variable, Range, Vec<String>, Vec<(String, String)>)> = Vec::new();
         let children = get_node_children(node.clone());
         for node in children.iter().skip(1) {
@@ -301,7 +298,6 @@ impl Method {
                 }
             }
         }
-        successful_exit("Method", "build_method_variables_and_ref");
         variables
     }
 
@@ -310,7 +306,6 @@ impl Method {
     /// - Inherits `ProcedureBlock=false` only when the method has no explicit setting.
     /// - Inherits the class `default_language` when the method language is unset.
     pub fn update_keywords(&mut self, is_procedure_block: bool, default_language: Language) {
-        start_of_function("Method", "update_keywords");
         // inherit class keywords if not specified and class keyword isn't the default value
         if self.is_procedure_block.is_none() && is_procedure_block == false {
             // inherit the class keyword when it isn't the default
@@ -321,6 +316,5 @@ impl Method {
             // inherit the class keyword when it isn't the default
             self.language = Some(default_language.clone());
         }
-        successful_exit("Method", "update_keywords");
     }
 }

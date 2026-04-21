@@ -284,8 +284,6 @@ Routine refactors are computed as proposed text changes in `ProjectState` and on
 ### 8.5 Logging and Debugging
 
 All major functions use structured logging via helper functions:
-- `start_of_function(module, fn_name)`: Entry logging
-- `successful_exit(module, fn_name)`: Normal exit logging
 - `generic_exit_statements(module, fn_name)`: Early return logging
 - `generic_skipping_statements(fn_name, value, context)`: Skip item logging
 

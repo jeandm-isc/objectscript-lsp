@@ -1,4 +1,4 @@
-use crate::common::{generic_exit_statements, start_of_function, successful_exit};
+use crate::common::generic_exit_statements;
 use crate::local_semantic::LocalSemanticModel;
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
@@ -86,7 +86,6 @@ impl GlobalSemanticModel {
     /// Given a Variable, adds the variable to the vec corresponding to the class the variable is defined in.
     /// Returns PublicVarId, which corresponds to the index which the Variable is stored.
     pub fn new_variable(&mut self, variable: Variable, class_id: &ClassId) -> PublicVarId {
-        start_of_function("GlobalSemanticModel", "new_variable");
         let vars = self.variables.entry(class_id.clone()).or_insert(Vec::new());
         let id = PublicVarId(vars.len());
         eprintln!(
@@ -100,7 +99,6 @@ impl GlobalSemanticModel {
             sep = "\n\n"
         );
         vars.push(variable);
-        successful_exit("GlobalSemanticModel", "new_variable");
         id
     }
 
@@ -110,21 +108,18 @@ impl GlobalSemanticModel {
         variable: Variable,
         routine_id: &RoutineId,
     ) -> PublicVarId {
-        start_of_function("GlobalSemanticModel", "new_routine_variable");
         let vars = self
             .routine_variables
             .entry(*routine_id)
             .or_insert(Vec::new());
         let id = PublicVarId(vars.len());
         vars.push(variable);
-        successful_exit("GlobalSemanticModel", "new_routine_variable");
         id
     }
 
     /// Given an Oref, adds the Oref to the vec corresponding to the class the oref is defined in.
     /// Returns PublicOrefId, which corresponds to the index which the Oref is stored.
     pub fn new_oref(&mut self, oref: Oref, class_id: &ClassId) -> PublicOrefId {
-        start_of_function("GlobalSemanticModel", "new_oref");
         let orefs = self.orefs.entry(class_id.clone()).or_insert(Vec::new());
         let id = PublicOrefId(orefs.len());
         eprintln!(
@@ -138,24 +133,20 @@ impl GlobalSemanticModel {
             sep = "\n\n"
         );
         orefs.push(oref);
-        successful_exit("GlobalSemanticModel", "new_oref");
         id
     }
 
     /// Given an Oref, adds the Oref to the vec corresponding to the routine the oref is defined in.
     pub fn new_routine_oref(&mut self, oref: Oref, routine_id: &RoutineId) -> PublicOrefId {
-        start_of_function("GlobalSemanticModel", "new_routine_oref");
         let orefs = self.routine_orefs.entry(*routine_id).or_insert(Vec::new());
         let id = PublicOrefId(orefs.len());
         orefs.push(oref);
-        successful_exit("GlobalSemanticModel", "new_routine_oref");
         id
     }
 
     /// Given a Class, adds the class to the `self.classes` vec, returning ClassId, which
     /// corresponds to the index that the Class is stored.
     pub fn new_class(&mut self, class: Class) -> ClassId {
-        start_of_function("GlobalSemanticModel", "new_class");
         let id = ClassId(self.classes.len());
         let classes = &mut self.classes;
         eprintln!(
@@ -168,54 +159,36 @@ impl GlobalSemanticModel {
             class.name.clone()
         );
         classes.push(class);
-        successful_exit("GlobalSemanticModel", "new_class");
         id
     }
 
     /// Given a Routine, adds the routine to the `self.routines` vec, returning RoutineId.
     pub fn new_routine(&mut self, routine: Routine) -> RoutineId {
-        start_of_function("GlobalSemanticModel", "new_routine");
         let id = RoutineId(self.routines.len());
         self.routines.push(routine);
-        successful_exit("GlobalSemanticModel", "new_routine");
         id
     }
 
     /// Given a Method, adds the method to the vec corresponding to the class the method is defined in.
     pub fn new_method(&mut self, method: Method, class_id: ClassId) {
-        start_of_function("GlobalSemanticModel", "new_method");
         let methods = self.methods.entry(class_id.clone()).or_insert(Vec::new());
-        eprintln!(
-            "Info: Current public methods for associated class are {sep} {:?} {sep}",
-            methods,
-            sep = "\n\n"
-        );
-        eprintln!(
-            "Info: Adding method {} to global semantic model",
-            method.name.clone()
-        );
         methods.push(method);
-        successful_exit("GlobalSemanticModel", "new_method");
     }
 
     /// Given a Procedure, adds the procedure to the vec corresponding to the routine it belongs to.
     pub fn new_procedure(&mut self, procedure: Procedure, routine_id: RoutineId) {
-        start_of_function("GlobalSemanticModel", "new_procedure");
         self.procedures
             .entry(routine_id)
             .or_insert(Vec::new())
             .push(procedure);
-        successful_exit("GlobalSemanticModel", "new_procedure");
     }
 
     /// Given a Subroutine, adds the subroutine to the vec corresponding to the routine it belongs to.
     pub fn new_subroutine(&mut self, subroutine: Subroutine, routine_id: RoutineId) {
-        start_of_function("GlobalSemanticModel", "new_subroutine");
         self.subroutines
             .entry(routine_id)
             .or_insert(Vec::new())
             .push(subroutine);
-        successful_exit("GlobalSemanticModel", "new_subroutine");
     }
 
     /// Appends a new `LocalSemanticModel` to the global store `self.private` and returns its stable id.
@@ -225,7 +198,6 @@ impl GlobalSemanticModel {
         &mut self,
         local_semantic: LocalSemanticModel,
     ) -> LocalSemanticModelId {
-        start_of_function("GlobalSemanticModel", "new_local_semantic");
         let id = LocalSemanticModelId(self.private.len());
         let lsms = &mut self.private;
         eprintln!(
@@ -234,7 +206,6 @@ impl GlobalSemanticModel {
             sep = "\n\n"
         );
         lsms.push(local_semantic);
-        successful_exit("GlobalSemanticModel", "new_local_semantic");
         id
     }
 
@@ -246,17 +217,13 @@ impl GlobalSemanticModel {
         lsm_id: LocalSemanticModelId,
     ) -> Option<&mut LocalSemanticModel> {
         let result = self.private.get_mut(lsm_id.0);
-        start_of_function("GlobalSemanticModel", "get_local_semantic_mut");
         match result {
             None => {
                 generic_exit_statements("GlobalSemanticModel", "get_local_semantic_mut");
                 eprintln!("Warning: Failed to get local semantic model: Index {:?} out of bounds for local semantic models vector: {sep} {:?} {sep}", lsm_id.0,result, sep= "\n");
                 result
             }
-            Some(_) => {
-                successful_exit("GlobalSemanticModel", "get_local_semantic_mut");
-                result
-            }
+            Some(_) => result,
         }
     }
 
@@ -265,7 +232,6 @@ impl GlobalSemanticModel {
     /// Looks up the method vector for `class_id` and then indexes into it. Logs and returns `None`
     /// if the class has no recorded methods or `index` is out of bounds.
     pub fn get_method(&self, class_id: ClassId, class_name: &str, index: usize) -> Option<&Method> {
-        start_of_function("GlobalSemanticModel", "get_method");
         let Some(methods) = self.methods.get(&class_id) else {
             eprintln!(
                 "Warning: no methods are documented in global semantic model for class named {:?}",
@@ -279,23 +245,18 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_method");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_method");
         Some(method)
     }
 
     /// Returns an immutable reference to the routine at `index` in the routines table.
     pub fn get_routine(&self, index: usize) -> Option<&Routine> {
-        start_of_function("GlobalSemanticModel", "get_routine");
         let result = self.routines.get(index);
         match result {
             None => {
                 generic_exit_statements("GlobalSemanticModel", "get_routine");
                 result
             }
-            Some(_) => {
-                successful_exit("GlobalSemanticModel", "get_routine");
-                result
-            }
+            Some(_) => result,
         }
     }
 
@@ -306,7 +267,6 @@ impl GlobalSemanticModel {
         routine_name: &str,
         index: usize,
     ) -> Option<&Procedure> {
-        start_of_function("GlobalSemanticModel", "get_procedure");
         let Some(procedures) = self.procedures.get(&routine_id) else {
             generic_exit_statements("GlobalSemanticModel", "get_procedure");
             eprintln!(
@@ -319,7 +279,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_procedure");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_procedure");
         Some(procedure)
     }
 
@@ -330,7 +289,6 @@ impl GlobalSemanticModel {
         routine_name: &str,
         index: usize,
     ) -> Option<&Subroutine> {
-        start_of_function("GlobalSemanticModel", "get_subroutine");
         let Some(subroutines) = self.subroutines.get(&routine_id) else {
             generic_exit_statements("GlobalSemanticModel", "get_subroutine");
             eprintln!(
@@ -343,7 +301,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_subroutine");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_subroutine");
         Some(subroutine)
     }
 
@@ -351,7 +308,6 @@ impl GlobalSemanticModel {
     ///
     /// Logs a warning and returns `None` if `index` is out of bounds.
     pub fn get_class(&self, index: usize) -> Option<&Class> {
-        start_of_function("GlobalSemanticModel", "get_class");
         let result = self.classes.get(index);
 
         match result {
@@ -360,10 +316,7 @@ impl GlobalSemanticModel {
                 generic_exit_statements("GlobalSemanticModel", "get_class");
                 result
             }
-            Some(_) => {
-                successful_exit("GlobalSemanticModel", "get_class");
-                result
-            }
+            Some(_) => result,
         }
     }
 
@@ -371,13 +324,11 @@ impl GlobalSemanticModel {
     ///
     /// Logs a warning and returns `None` if `index` is out of bounds.
     pub fn get_class_symbol(&self, index: usize, class_name: &str) -> Option<&ClassGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_class_symbol");
         let Some(class_global_symbol) = self.class_defs.get(index) else {
             eprintln!("Warning: Index {:?} is out of range, failed to get class symbol from the class defs vec: {:?} for class named {:?}", index, self.class_defs, class_name);
             generic_exit_statements("GlobalSemanticModel", "get_class_symbol");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_class_symbol");
         Some(class_global_symbol)
     }
 
@@ -387,7 +338,6 @@ impl GlobalSemanticModel {
         index: usize,
         routine_name: &str,
     ) -> Option<&RoutineGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_routine_symbol");
         let Some(routine_global_symbol) = self.routine_defs.get(index) else {
             generic_exit_statements("GlobalSemanticModel", "get_routine_symbol");
             eprintln!(
@@ -396,7 +346,6 @@ impl GlobalSemanticModel {
             );
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_routine_symbol");
         Some(routine_global_symbol)
     }
 
@@ -409,7 +358,6 @@ impl GlobalSemanticModel {
         class_name: &str,
         index: usize,
     ) -> Option<&mut Method> {
-        start_of_function("GlobalSemanticModel", "get_mut_method");
         let Some(methods) = self.methods.get_mut(&class_id) else {
             eprintln!(
                 "Warning: no methods are documented in global semantic model for class named {:?}",
@@ -426,7 +374,6 @@ impl GlobalSemanticModel {
         let Some(method) = methods.get_mut(index) else {
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_mut_method");
         Some(method)
     }
 
@@ -436,7 +383,6 @@ impl GlobalSemanticModel {
         routine_id: RoutineId,
         routine_name: &str,
     ) -> Option<&mut Routine> {
-        start_of_function("GlobalSemanticModel", "get_mut_routine");
         let Some(routine) = self.routines.get_mut(routine_id.0) else {
             generic_exit_statements("GlobalSemanticModel", "get_mut_routine");
             eprintln!(
@@ -445,7 +391,6 @@ impl GlobalSemanticModel {
             );
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_mut_routine");
         Some(routine)
     }
 
@@ -456,7 +401,6 @@ impl GlobalSemanticModel {
         routine_name: &str,
         index: usize,
     ) -> Option<&mut Procedure> {
-        start_of_function("GlobalSemanticModel", "get_mut_procedure");
         let Some(procedures) = self.procedures.get_mut(&routine_id) else {
             generic_exit_statements("GlobalSemanticModel", "get_mut_procedure");
             eprintln!(
@@ -469,7 +413,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_mut_procedure");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_mut_procedure");
         Some(procedure)
     }
 
@@ -480,7 +423,6 @@ impl GlobalSemanticModel {
         routine_name: &str,
         index: usize,
     ) -> Option<&mut Subroutine> {
-        start_of_function("GlobalSemanticModel", "get_mut_subroutine");
         let Some(subroutines) = self.subroutines.get_mut(&routine_id) else {
             generic_exit_statements("GlobalSemanticModel", "get_mut_subroutine");
             eprintln!(
@@ -493,7 +435,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_mut_subroutine");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_mut_subroutine");
         Some(subroutine)
     }
 
@@ -507,7 +448,6 @@ impl GlobalSemanticModel {
         class_name: &str,
         method_symbol_id: usize,
     ) -> Option<&MethodGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_method_symbol");
         let Some(method_symbols) = self.method_defs.get(&class_symbol_id) else {
             eprintln!("Warning: no method symbols are documented in global semantic model for class named {:?}", class_name);
             generic_exit_statements("GlobalSemanticModel", "get_method_symbol");
@@ -519,7 +459,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_method_symbol");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_method_symbol");
         Some(sym)
     }
 
@@ -530,7 +469,6 @@ impl GlobalSemanticModel {
         routine_name: &str,
         procedure_symbol_id: usize,
     ) -> Option<&ProcedureGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_procedure_symbol");
         let Some(procedure_symbols) = self.procedure_defs.get(&routine_symbol_id) else {
             generic_exit_statements("GlobalSemanticModel", "get_procedure_symbol");
             eprintln!(
@@ -543,7 +481,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_procedure_symbol");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_procedure_symbol");
         Some(sym)
     }
 
@@ -554,7 +491,6 @@ impl GlobalSemanticModel {
         routine_name: &str,
         subroutine_symbol_id: usize,
     ) -> Option<&SubroutineGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_subroutine_symbol");
         let Some(subroutine_symbols) = self.subroutine_defs.get(&routine_symbol_id) else {
             generic_exit_statements("GlobalSemanticModel", "get_subroutine_symbol");
             eprintln!(
@@ -567,7 +503,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_subroutine_symbol");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_subroutine_symbol");
         Some(sym)
     }
 
@@ -575,7 +510,6 @@ impl GlobalSemanticModel {
     ///
     /// Logs a warning and returns `None` if `lsm_id` is out of bounds.
     pub fn get_local_semantic(&self, lsm_id: LocalSemanticModelId) -> Option<&LocalSemanticModel> {
-        start_of_function("GlobalSemanticModel", "get_local_semantic");
         let result = self.private.get(lsm_id.0);
         match result {
             None => {
@@ -583,10 +517,7 @@ impl GlobalSemanticModel {
                 generic_exit_statements("GlobalSemanticModel", "get_local_semantic");
                 result
             }
-            Some(_) => {
-                successful_exit("GlobalSemanticModel", "get_local_semantic");
-                result
-            }
+            Some(_) => result,
         }
     }
 
@@ -599,7 +530,6 @@ impl GlobalSemanticModel {
         index: usize,
         class_name: &str,
     ) -> Option<&VariableGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_variable_symbol");
         let Some(var_symbols) = self.variable_defs.get(class_symbol_id) else {
             eprintln!("Warning: no variable symbols are documented in global semantic model for class named {:?}", class_name);
             generic_exit_statements("GlobalSemanticModel", "get_variable_symbol");
@@ -610,7 +540,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_variable_symbol");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_variable_symbol");
         Some(var_symbol)
     }
 
@@ -623,7 +552,6 @@ impl GlobalSemanticModel {
         index: usize,
         class_name: &str,
     ) -> Option<&VariableGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_variable_symbol");
         let Some(var_symbols) = self.variable_defs.get(class_symbol_id) else {
             eprintln!("Warning: no variable symbols are documented in global semantic model for class named {:?}", class_name);
             generic_exit_statements("GlobalSemanticModel", "get_variable_symbol");
@@ -634,7 +562,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_variable_symbol");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_variable_symbol");
         Some(var_symbol)
     }
 
@@ -645,7 +572,6 @@ impl GlobalSemanticModel {
         index: usize,
         routine_name: &str,
     ) -> Option<&VariableGlobalSymbol> {
-        start_of_function("GlobalSemanticModel", "get_routine_variable_symbol");
         let Some(var_symbols) = self.routine_variable_defs.get(routine_symbol_id) else {
             generic_exit_statements("GlobalSemanticModel", "get_routine_variable_symbol");
             eprintln!(
@@ -658,7 +584,6 @@ impl GlobalSemanticModel {
             generic_exit_statements("GlobalSemanticModel", "get_routine_variable_symbol");
             return None;
         };
-        successful_exit("GlobalSemanticModel", "get_routine_variable_symbol");
         Some(var_symbol)
     }
 
@@ -672,7 +597,6 @@ impl GlobalSemanticModel {
         class_name: String,
         local_semantic_model_id: LocalSemanticModelId,
     ) {
-        start_of_function("GlobalSemanticModel", "reset_doc_semantics");
         let Some(class) = self.classes.get_mut(class_id.0) else {
             eprintln!("Error: class named {:?} not found", class_name);
             generic_exit_statements("GlobalSemanticModel", "reset_doc_semantics");
@@ -689,7 +613,6 @@ impl GlobalSemanticModel {
             return;
         };
         local_semantic_model.clear();
-        successful_exit("GlobalSemanticModel", "reset_doc_semantics");
     }
 
     /// Clears all semantic state associated with a re-parsed routine document.
@@ -699,7 +622,6 @@ impl GlobalSemanticModel {
         routine_name: String,
         local_semantic_model_id: LocalSemanticModelId,
     ) {
-        start_of_function("GlobalSemanticModel", "reset_routine_doc_semantics");
         let Some(routine) = self.routines.get_mut(routine_id.0) else {
             generic_exit_statements("GlobalSemanticModel", "reset_routine_doc_semantics");
             eprintln!("Error: routine named {:?} not found", routine_name);
@@ -715,12 +637,10 @@ impl GlobalSemanticModel {
             return;
         };
         local_semantic_model.clear();
-        successful_exit("GlobalSemanticModel", "reset_routine_doc_semantics");
     }
 
     /// Marks the class symbol as inactive and removes all method/variable symbols for the document.
     pub fn remove_document_symbols(&mut self, class_symbol_id: ClassGlobalSymbolId) {
-        start_of_function("GlobalSemanticModel", "remove_document_symbols");
         let Some(class_symbol) = self.class_defs.get_mut(class_symbol_id.0) else {
             eprintln!("In remove_document_symbols, Error: class symbol not found");
             generic_exit_statements("GlobalSemanticModel", "remove_document_symbols");
@@ -730,12 +650,10 @@ impl GlobalSemanticModel {
         // remove all the method and variables symbols defined in given class
         self.method_defs.remove(&class_symbol_id);
         self.variable_defs.remove(&class_symbol_id);
-        successful_exit("GlobalSemanticModel", "remove_document_symbols");
     }
 
     /// Marks the routine symbol as inactive and removes all procedure/subroutine/variable symbols for the document.
     pub fn remove_routine_document_symbols(&mut self, routine_symbol_id: RoutineGlobalSymbolId) {
-        start_of_function("GlobalSemanticModel", "remove_routine_document_symbols");
         let Some(routine_symbol) = self.routine_defs.get_mut(routine_symbol_id.0) else {
             generic_exit_statements("GlobalSemanticModel", "remove_routine_document_symbols");
             return;
@@ -744,7 +662,6 @@ impl GlobalSemanticModel {
         self.procedure_defs.remove(&routine_symbol_id);
         self.subroutine_defs.remove(&routine_symbol_id);
         self.routine_variable_defs.remove(&routine_symbol_id);
-        successful_exit("GlobalSemanticModel", "remove_routine_document_symbols");
     }
 
     /// Updates an existing class symbol’s metadata and marks it as alive.
@@ -755,7 +672,6 @@ impl GlobalSemanticModel {
         url: Url,
         symbol_id: ClassGlobalSymbolId,
     ) {
-        start_of_function("GlobalSemanticModel", "update_class_symbol");
         let Some(symbol) = self.class_defs.get_mut(symbol_id.0) else {
             eprintln!("In update_class_symbol, Error: class symbol not found");
             generic_exit_statements("GlobalSemanticModel", "update_class_symbol");
@@ -765,7 +681,6 @@ impl GlobalSemanticModel {
         symbol.name = name;
         symbol.location = range;
         symbol.url = url;
-        successful_exit("GlobalSemanticModel", "update_class_symbol");
     }
 
     /// Updates an existing routine symbol’s metadata and marks it as alive.
@@ -776,7 +691,6 @@ impl GlobalSemanticModel {
         url: Url,
         symbol_id: RoutineGlobalSymbolId,
     ) {
-        start_of_function("GlobalSemanticModel", "update_routine_symbol");
         let Some(symbol) = self.routine_defs.get_mut(symbol_id.0) else {
             generic_exit_statements("GlobalSemanticModel", "update_routine_symbol");
             return;
@@ -785,7 +699,6 @@ impl GlobalSemanticModel {
         symbol.name = name;
         symbol.location = range;
         symbol.url = url;
-        successful_exit("GlobalSemanticModel", "update_routine_symbol");
     }
 
     /// Creates a new class symbol entry and returns its id.
@@ -795,7 +708,6 @@ impl GlobalSemanticModel {
         range: Range,
         url: Url,
     ) -> ClassGlobalSymbolId {
-        start_of_function("GlobalSemanticModel", "new_class_symbol");
         let id = ClassGlobalSymbolId(self.class_defs.len());
         eprintln!("Info: Adding new class symbol for class named {:?}", name);
         self.class_defs.push(ClassGlobalSymbol {
@@ -804,7 +716,6 @@ impl GlobalSemanticModel {
             location: range,
             alive: true,
         });
-        successful_exit("GlobalSemanticModel", "new_class_symbol");
         id
     }
 
@@ -815,7 +726,6 @@ impl GlobalSemanticModel {
         range: Range,
         url: Url,
     ) -> RoutineGlobalSymbolId {
-        start_of_function("GlobalSemanticModel", "new_routine_symbol");
         let id = RoutineGlobalSymbolId(self.routine_defs.len());
         self.routine_defs.push(RoutineGlobalSymbol {
             name,
@@ -823,7 +733,6 @@ impl GlobalSemanticModel {
             location: range,
             alive: true,
         });
-        successful_exit("GlobalSemanticModel", "new_routine_symbol");
         id
     }
 
@@ -837,7 +746,6 @@ impl GlobalSemanticModel {
         url: Url,
         class_symbol_id: ClassGlobalSymbolId,
     ) -> Option<MethodGlobalSymbolId> {
-        start_of_function("GlobalSemanticModel", "new_method_symbol");
         eprintln!(
             "Info: Adding new public method symbol for method named {:?} for url path {:?}",
             name,
@@ -853,7 +761,6 @@ impl GlobalSemanticModel {
             url,
             location: range,
         });
-        successful_exit("GlobalSemanticModel", "new_method_symbol");
         Some(id)
     }
 
@@ -865,7 +772,6 @@ impl GlobalSemanticModel {
         url: Url,
         routine_symbol_id: RoutineGlobalSymbolId,
     ) -> Option<ProcedureGlobalSymbolId> {
-        start_of_function("GlobalSemanticModel", "new_procedure_symbol");
         let defs = self
             .procedure_defs
             .entry(routine_symbol_id)
@@ -876,7 +782,6 @@ impl GlobalSemanticModel {
             url,
             location: range,
         });
-        successful_exit("GlobalSemanticModel", "new_procedure_symbol");
         Some(id)
     }
 
@@ -888,7 +793,6 @@ impl GlobalSemanticModel {
         url: Url,
         routine_symbol_id: RoutineGlobalSymbolId,
     ) -> Option<SubroutineGlobalSymbolId> {
-        start_of_function("GlobalSemanticModel", "new_subroutine_symbol");
         let defs = self
             .subroutine_defs
             .entry(routine_symbol_id)
@@ -899,7 +803,6 @@ impl GlobalSemanticModel {
             url,
             location: range,
         });
-        successful_exit("GlobalSemanticModel", "new_subroutine_symbol");
         Some(id)
     }
 
@@ -914,7 +817,6 @@ impl GlobalSemanticModel {
         var_dependencies: Vec<String>,
         class_symbol_id: ClassGlobalSymbolId,
     ) -> Option<VariableGlobalSymbolId> {
-        start_of_function("GlobalSemanticModel", "new_variable_symbol");
         eprintln!(
             "Info: Adding new public variable symbol for variable named {:?} for url path {:?}",
             name,
@@ -930,7 +832,6 @@ impl GlobalSemanticModel {
             location: range,
             var_dependencies,
         });
-        successful_exit("GlobalSemanticModel", "new_variable_symbol");
         Some(id)
     }
 
@@ -943,7 +844,6 @@ impl GlobalSemanticModel {
         var_dependencies: Vec<String>,
         routine_symbol_id: RoutineGlobalSymbolId,
     ) -> Option<VariableGlobalSymbolId> {
-        start_of_function("GlobalSemanticModel", "new_routine_variable_symbol");
         let defs = self
             .routine_variable_defs
             .entry(routine_symbol_id)
@@ -955,7 +855,6 @@ impl GlobalSemanticModel {
             location: range,
             var_dependencies,
         });
-        successful_exit("GlobalSemanticModel", "new_routine_variable_symbol");
         Some(id)
     }
 
@@ -964,7 +863,6 @@ impl GlobalSemanticModel {
     /// Fills only missing (`None`) values using the primary parent (leftmost) transitively, with
     /// cycle protection via DFS state/memoization.
     pub fn class_keyword_inheritance(&mut self) {
-        start_of_function("GlobalSemanticModel", "class_keyword_inheritance");
         #[derive(Clone)]
         struct Snap {
             declared_pb: Option<bool>,
@@ -1042,7 +940,6 @@ impl GlobalSemanticModel {
                 cls.default_language = eff_lang;
             }
         }
-        successful_exit("GlobalSemanticModel", "class_keyword_inheritance");
     }
 
     /// Builds an override/dispatch index for methods across the inheritance graph.
@@ -1053,7 +950,6 @@ impl GlobalSemanticModel {
     ///
     /// IMPORTANT: `class.inherited_classes` must contain direct parents only when called.
     pub fn build_override_index(&self) -> OverrideIndex {
-        start_of_function("GlobalSemanticModel", "build_override_index");
         #[derive(Clone)]
         struct ClassSnap {
             parents: Vec<ClassId>,
@@ -1205,7 +1101,6 @@ impl GlobalSemanticModel {
         for i in 0..n {
             let _ = dfs(i, &snaps, &mut memo, &mut state, &mut index);
         }
-        successful_exit("GlobalSemanticModel", "build_override_index");
         index
     }
 }

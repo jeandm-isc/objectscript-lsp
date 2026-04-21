@@ -1,6 +1,6 @@
 use crate::common::{
     generic_exit_statements, generic_skipping_statements, get_node_children,
-    get_string_at_byte_range, routine_statement_item, start_of_function, successful_exit,
+    get_string_at_byte_range, routine_statement_item,
 };
 use crate::parse_structures::{Subroutine, Variable};
 use crate::variable::build_variable_from_set_argument_rhs;
@@ -65,7 +65,6 @@ pub fn initial_build_subroutine(
     subroutine_range: Range,
     content: &str,
 ) -> Option<(Subroutine, Range)> {
-    start_of_function("Subroutine", "initial_build_subroutine");
     let Some(name) = get_subroutine_name(node, content) else {
         generic_exit_statements("Subroutine", "initial_build_subroutine");
         return None;
@@ -79,7 +78,6 @@ pub fn initial_build_subroutine(
         _ => true,
     };
 
-    successful_exit("Subroutine", "initial_build_subroutine");
     Some((Subroutine::new(name, is_public), subroutine_range))
 }
 
@@ -98,7 +96,6 @@ impl Subroutine {
         body_nodes: &[Node],
         content: &str,
     ) -> Vec<(Variable, Range, Vec<String>, Vec<(String, String)>)> {
-        start_of_function("Subroutine", "build_subroutine_variables_and_ref");
         let mut variables = Vec::new();
         let mut newed_variables = HashSet::new();
 
@@ -210,7 +207,6 @@ impl Subroutine {
             }
         }
 
-        successful_exit("Subroutine", "build_subroutine_variables_and_ref");
         variables
     }
 }

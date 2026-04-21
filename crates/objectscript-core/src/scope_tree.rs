@@ -1,4 +1,4 @@
-use crate::common::{generic_exit_statements, point_in_range, start_of_function, successful_exit};
+use crate::common::{generic_exit_statements, point_in_range};
 use crate::scope_structures::*;
 use std::collections::HashMap;
 use tree_sitter::{Point, Range};
@@ -43,7 +43,6 @@ impl Scope {
     /// Logs a warning and returns `None` if the name is not present or the stored symbol id is
     /// out of bounds for `variable_symbols`.
     fn get_variable_symbol(&self, variable_name: &str) -> Option<Range> {
-        start_of_function("Scope", "get_variable_symbol");
         let Some(variable_symbol_id) = self.private_variable_defs.get(variable_name) else {
             eprintln!(
                 "Warning: Couldn't find variable name: {:?} in private variable defs hashmap: {:?}",
@@ -58,7 +57,6 @@ impl Scope {
             return None;
         };
 
-        successful_exit("Scope", "get_variable_symbol");
         Some(variable_symbol.location)
     }
 
@@ -69,7 +67,6 @@ impl Scope {
         location: Range,
         var_dependencies: Vec<String>,
     ) -> VariableSymbolId {
-        start_of_function("Scope", "new_variable_symbol");
         let sym_id = VariableSymbolId(self.variable_symbols.len());
         self.private_variable_defs.insert(name.clone(), sym_id);
         self.variable_symbols.push(VariableSymbol {
@@ -77,7 +74,6 @@ impl Scope {
             references: Vec::new(),
             var_dependencies,
         });
-        successful_exit("Scope", "new_variable_symbol");
         sym_id
     }
 
@@ -88,22 +84,18 @@ impl Scope {
 
     /// Record a public variable definition in this scope by mapping its name to a global symbol id.
     pub fn new_symbol_pub_variable(&mut self, name: String, id: VariableGlobalSymbolId) {
-        start_of_function("Scope", "new_symbol_pub_variable");
         self.public_var_defs.insert(name.clone(), id);
-        successful_exit("Scope", "new_symbol_pub_variable");
     }
 
     /// Look up a public variable definition in this scope by name.
     ///
     /// Logs a warning and returns `None` if the name is not present.
     pub fn get_pub_variable_symbol(&self, name: &str) -> Option<VariableGlobalSymbolId> {
-        start_of_function("Scope", "get_pub_variable_symbol");
         let Some(&var_global_symbol_id) = self.public_var_defs.get(name) else {
             eprintln!("Warning: Failed to find variable symbol for var named {:?} in this scope's public var defs: {:?}", name, self.public_var_defs);
             generic_exit_statements("Scope", "get_pub_variable_symbol");
             return None;
         };
-        successful_exit("Scope", "get_pub_variable_symbol");
         Some(var_global_symbol_id)
     }
 
@@ -208,7 +200,6 @@ impl ScopeTree {
         pos: Point,
         var_name: &str,
     ) -> Option<(ClassGlobalSymbolId, VariableGlobalSymbolId)> {
-        start_of_function("Scope", "pub_variable_in_scope");
         let Some(scope) = self.get_scope(pos) else {
             generic_exit_statements("Scope", "pub_variable_in_scope");
             return None;
@@ -223,7 +214,6 @@ impl ScopeTree {
             return None;
         };
 
-        successful_exit("Scope", "pub_variable_in_scope");
         Some((class_def, var_symbol))
     }
 
@@ -234,7 +224,6 @@ impl ScopeTree {
         pos: Point,
         var_name: &str,
     ) -> Option<(RoutineGlobalSymbolId, VariableGlobalSymbolId)> {
-        start_of_function("Scope", "routine_pub_variable_in_scope");
         let Some(scope) = self.get_scope(pos) else {
             generic_exit_statements("Scope", "routine_pub_variable_in_scope");
             return None;
@@ -249,7 +238,6 @@ impl ScopeTree {
             return None;
         };
 
-        successful_exit("Scope", "routine_pub_variable_in_scope");
         Some((routine_def, var_symbol))
     }
 
@@ -257,7 +245,6 @@ impl ScopeTree {
     ///
     /// Logs a warning and returns `None` if it does not exist.
     pub fn get_private_method_symbol(&self, name: &str) -> Option<&MethodSymbol> {
-        start_of_function("Scope", "get_private_method_symbol");
         let result = self.private_method_defs.get(name);
         match result {
             None => {
@@ -265,10 +252,7 @@ impl ScopeTree {
                 generic_exit_statements("Scope", "get_private_method_symbol");
                 result
             }
-            Some(_) => {
-                successful_exit("Scope", "get_private_method_symbol");
-                result
-            }
+            Some(_) => result,
         }
     }
 
@@ -288,7 +272,6 @@ impl ScopeTree {
         parent: ScopeId,
         _is_new_scope: bool,
     ) -> ScopeId {
-        start_of_function("Scope", "add_scope");
         let scope_id = ScopeId(self.next_scope_id);
         self.next_scope_id += 1;
         let scope = Scope {
@@ -306,41 +289,34 @@ impl ScopeTree {
             parent_scope.children.push(scope_id);
         }
         self.scopes.insert(scope_id, scope);
-        successful_exit("Scope", "add_scope");
         scope_id
     }
 
     /// Register a private method definition symbol in this document.
     pub fn new_method_symbol(&mut self, name: String, range: Range) {
-        start_of_function("Scope", "new_method_symbol");
         let method_symbol = MethodSymbol {
             name: name.clone(),
             location: range,
         };
         self.private_method_defs.insert(name, method_symbol);
-        successful_exit("Scope", "new_method_symbol");
     }
 
     /// Register a private procedure definition symbol in this document.
     pub fn new_procedure_symbol(&mut self, name: String, range: Range) {
-        start_of_function("Scope", "new_procedure_symbol");
         let procedure_symbol = ProcedureSymbol {
             name: name.clone(),
             location: range,
         };
         self.private_procedure_defs.insert(name, procedure_symbol);
-        successful_exit("Scope", "new_procedure_symbol");
     }
 
     /// Register a private subroutine definition symbol in this document.
     pub fn new_subroutine_symbol(&mut self, name: String, range: Range) {
-        start_of_function("Scope", "new_subroutine_symbol");
         let subroutine_symbol = SubroutineSymbol {
             name: name.clone(),
             location: range,
         };
         self.private_subroutine_defs.insert(name, subroutine_symbol);
-        successful_exit("Scope", "new_subroutine_symbol");
     }
 
     /// Define a private variable symbol in the scope that contains `range.start_point`.
@@ -352,13 +328,11 @@ impl ScopeTree {
         range: Range,
         var_deps: Vec<String>,
     ) -> Option<VariableSymbolId> {
-        start_of_function("Scope", "new_variable_symbol");
         let Some(scope) = self.get_mut_scope(range.start_point) else {
             generic_exit_statements("Scope", "new_variable_symbol");
             return None;
         };
         let sym_id = scope.new_variable_symbol(name.clone(), range, var_deps);
-        successful_exit("Scope", "new_variable_symbol");
         Some(sym_id)
     }
 
@@ -422,18 +396,15 @@ impl ScopeTree {
         range: Range,
         symbol_id: VariableGlobalSymbolId,
     ) {
-        start_of_function("Scope", "new_public_var_symbol");
         let Some(scope) = self.get_mut_scope(range.start_point) else {
             generic_exit_statements("Scope", "new_public_var_symbol");
             return;
         };
         scope.new_symbol_pub_variable(name.clone(), symbol_id);
-        successful_exit("Scope", "new_public_var_symbol");
     }
 
     /// Look up a private variable definition visible at `pos` by name.
     pub fn get_variable_definition(&self, pos: Point, variable_name: &str) -> Option<Range> {
-        start_of_function("Scope", "get_variable_definition");
         let Some(scope) = self.get_scope(pos) else {
             generic_exit_statements("Scope", "get_variable_definition");
             return None;
@@ -441,10 +412,7 @@ impl ScopeTree {
 
         let result = scope.get_variable_symbol(variable_name);
         match result {
-            Some(_) => {
-                successful_exit("Scope", "get_variable_definition");
-                result
-            }
+            Some(_) => result,
             None => {
                 generic_exit_statements("Scope", "get_variable_definition");
                 result

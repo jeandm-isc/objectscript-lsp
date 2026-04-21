@@ -16,7 +16,7 @@ Execution Status: Partially executed (core dependency and navigation scenarios i
 - Confidence target:
   - P0/P1 scenarios deterministic and covered before shipping navigation/dependency features broadly.
 - Release context:
-  - Current grammar baseline is `tree-sitter-objectscript = 1.3.6`.
+  - Current grammar baseline is `tree-sitter-objectscript = 1.7.12`.
 
 ## 2. System Under Test
 - Core components:

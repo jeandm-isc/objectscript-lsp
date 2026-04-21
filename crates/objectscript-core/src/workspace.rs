@@ -3,7 +3,7 @@ use crate::common::{
     find_routine_definition, generic_exit_statements, generic_skipping_statements,
     get_class_name_from_root, get_node_children, get_routine_name_from_root,
     get_string_at_byte_range, initial_build_routine_scope_tree, initial_build_scope_tree,
-    print_statements_exit_method_overrides_fn, start_of_function, successful_exit,
+    print_statements_exit_method_overrides_fn, refactor_conditionals, refactor_for_statements,
 };
 use crate::config::Config;
 use crate::dependency_tracker::{ClassDependencyRef, ClassDependencyTracker, MethodCallSite};
@@ -14,7 +14,7 @@ use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
     Class, ClassId, FileType, Language, LocalSemanticModelId, Oref, PrivateMethodId,
     PrivateProcedureId, PrivateSubroutineId, PublicMethodId, PublicMethodRef, PublicProcedureId,
-    PublicSubroutineId, Routine, RoutineId, VarType, Variable,
+    PublicSubroutineId, RefactorLevel, Routine, RoutineId, VarType, Variable,
 };
 use crate::routine::{refactor_old_dotted_do_commands, subroutine_body_nodes};
 use crate::scope_structures::{
@@ -132,7 +132,6 @@ impl ProjectData {
     ///
     /// Returns `None` if the document is not currently tracked.
     pub fn get_document_info(&self, url: &Url) -> Option<(FileType, String, i32, Tree)> {
-        // start_of_function("ProjectData", "get_document_info");
         let Some(document) = self.get_document(url) else {
             generic_exit_statements("ProjectData", "get_document_info");
             return None;
@@ -180,18 +179,15 @@ impl ProjectData {
         routine_name: Option<String>,
         version: Option<i32>,
     ) -> bool {
-        start_of_function("ProjectData", "add_document_if_absent");
         if self.documents.contains_key(&url) {
             eprintln!("Document already exists for file at :{:?}", url.path());
-            successful_exit("ProjectData", "add_document_if_absent");
             return true;
         }
         self.add_document(url, code, tree, filetype, class_name, routine_name, version);
-        successful_exit("ProjectData", "add_document_if_absent");
         false
     }
 
-    pub fn refactor_document(&self, url: &Url) -> Option<String> {
+    pub fn refactor_document(&self, url: &Url, refactor_level: RefactorLevel) -> Option<String> {
         let (filetype, content) = {
             let Some(document) = self.get_document(url) else {
                 eprintln!(
@@ -202,11 +198,30 @@ impl ProjectData {
             };
             (document.file_type.clone(), document.content.clone())
         };
-
-        if filetype != FileType::Routine {
-            return None;
-        }
-        let updated_content = refactor_old_dotted_do_commands(content.as_str());
+        let updated_content = match refactor_level {
+            RefactorLevel::DoCommands => {
+                if filetype != FileType::Routine {
+                    return None;
+                }
+                refactor_old_dotted_do_commands(content.as_str())
+            }
+            RefactorLevel::Conditionals => {
+                refactor_conditionals(content.as_str(), filetype.clone())
+            }
+            RefactorLevel::ForCommands => {
+                refactor_for_statements(content.as_str(), filetype.clone())
+            }
+            RefactorLevel::All => {
+                let content_after_do_refactor = if filetype == FileType::Routine {
+                    refactor_old_dotted_do_commands(content.as_str())
+                } else {
+                    content.clone()
+                };
+                let content_after_if_refactor =
+                    refactor_conditionals(content_after_do_refactor.as_str(), filetype.clone());
+                refactor_for_statements(content_after_if_refactor.as_str(), filetype.clone())
+            }
+        };
         if content == updated_content.as_str() {
             None
         } else {
@@ -214,20 +229,25 @@ impl ProjectData {
         }
     }
 
-    pub fn refactor(&self) -> Vec<(String, Url)> {
-        let routine_urls: Vec<Url> = self
-            .documents
-            .iter()
-            .filter_map(|(url, document)| {
-                (document.file_type == FileType::Routine).then_some(url.clone())
-            })
-            .collect();
+    pub fn refactor(&self, refactor_level: RefactorLevel) -> Vec<(String, Url)> {
         let mut changed = Vec::new();
-        for url in routine_urls {
-            let Some(refactored) = self.refactor_document(&url) else {
+        let urls: Vec<&Url>;
+        if refactor_level == RefactorLevel::DoCommands {
+            urls = self
+                .documents
+                .iter()
+                .filter_map(|(url, document)| {
+                    (document.file_type == FileType::Routine).then_some(url)
+                })
+                .collect();
+        } else {
+            urls = self.documents.keys().collect();
+        }
+        for url in urls {
+            let Some(refactored) = self.refactor_document(url, refactor_level) else {
                 continue;
             };
-            changed.push((refactored, url));
+            changed.push((refactored, url.clone()));
         }
         changed
     }
@@ -254,7 +274,6 @@ impl ProjectData {
         version: Option<i32>,
     ) {
         if filetype == FileType::Routine {
-            start_of_function("ProjectData", "add_document");
             let Some(routine_name) = routine_name else {
                 eprintln!(
                     "Warning: missing routine name while adding routine document for: {}",
@@ -384,11 +403,9 @@ impl ProjectData {
             self.documents.insert(url.clone(), document);
             self.routine_defs
                 .insert(routine_name.clone(), routine_symbol_id);
-            successful_exit("ProjectData", "add_document");
             return;
         }
         if matches!(filetype.clone(), FileType::Cls) {
-            start_of_function("ProjectData", "add_document");
             let Some(class_name) = class_name else {
                 eprintln!(
                     "Warning: missing class name while adding cls document for url: {}",
@@ -482,8 +499,6 @@ impl ProjectData {
             document.class_id = Some(class_id);
             self.documents.insert(url.clone(), document);
             self.class_defs.insert(class_name.clone(), class_symbol_id);
-
-            successful_exit("ProjectData", "add_document");
         }
     }
 
@@ -504,7 +519,6 @@ impl ProjectData {
         version: i32,
         content: &str,
     ) {
-        start_of_function("ProjectData", "update_document");
         if file_type == FileType::Routine {
             let Some(routine_name) =
                 get_routine_name_from_root(content, tree.root_node(), Path::new(url.path()))
@@ -605,7 +619,6 @@ impl ProjectData {
             }
 
             self.build_inheritance_and_variables(Some(url), Vec::new());
-            successful_exit("ProjectData", "update_document");
             return;
         }
         // println!("---------------------------------");
@@ -745,8 +758,6 @@ impl ProjectData {
 
         // Recompute inheritance/override/calls/vars
         self.build_inheritance_and_variables(Some(url), Vec::new());
-
-        successful_exit("ProjectData", "update_document");
     }
 
     /// Rebuild class + method header semantics for a document after a reparse.
@@ -770,7 +781,6 @@ impl ProjectData {
         class_name: String,
         file_type: FileType,
     ) {
-        start_of_function("ProjectData", "rebuild_semantics");
         if file_type != FileType::Cls {
             eprintln!("File Type not yet implemented");
             generic_exit_statements("ProjectData", "rebuild_semantics");
@@ -866,7 +876,6 @@ impl ProjectData {
         // this creates the symbol and adds the symbol id to the scope tree
         doc.local_semantic_model_id = Some(local_semantic_model_id);
         doc.class_id = Some(class_id);
-        successful_exit("ProjectData", "rebuild_semantics");
     }
 
     pub fn rebuild_routine_semantics(
@@ -880,7 +889,6 @@ impl ProjectData {
         routine_name: String,
         file_type: FileType,
     ) {
-        start_of_function("ProjectData", "rebuild_routine_semantics");
         if file_type != FileType::Routine {
             generic_exit_statements("ProjectData", "rebuild_routine_semantics");
             return;
@@ -1022,7 +1030,6 @@ impl ProjectData {
         };
         doc.local_semantic_model_id = Some(local_semantic_model_id);
         doc.routine_id = Some(routine_id);
-        successful_exit("ProjectData", "rebuild_routine_semantics");
     }
 
     /// Compute imports, inheritance, override resolution, call sites, and variable symbols.
@@ -1031,7 +1038,6 @@ impl ProjectData {
     /// inheritance/override index is still rebuilt globally, and method calls/variables are
     /// recomputed for all classes in the semantic model.
     pub fn build_inheritance_and_variables(&mut self, only: Option<Url>, exclude: Vec<Url>) {
-        start_of_function("ProjectData", "build_inheritance_and_variables");
         let only_for_routines = only.clone();
         let exclude_for_routines = exclude.clone();
         let mut indices_to_exclude = Vec::new();
@@ -1860,11 +1866,9 @@ impl ProjectData {
         }
         self.rebuild_dependency_trackers();
         self.build_routine_variables(only_for_routines, exclude_for_routines);
-        successful_exit("ProjectData", "build_inheritance_and_variables");
     }
 
     fn build_routine_variables(&mut self, only: Option<Url>, exclude: Vec<Url>) {
-        start_of_function("ProjectData", "build_routine_variables");
         let urls: Vec<Url> = if let Some(url) = only {
             if exclude.contains(&url) {
                 Vec::new()
@@ -2677,8 +2681,6 @@ impl ProjectData {
                 }
             }
         }
-
-        successful_exit("ProjectData", "build_routine_variables");
     }
 
     /// Rebuild per-class dependency trackers from already-indexed semantic state.
@@ -2686,8 +2688,6 @@ impl ProjectData {
     /// This should be called after method calls, variable symbols, imports/extends and orefs are
     /// rebuilt. Dependencies are keyed by `ClassId`.
     fn rebuild_dependency_trackers(&mut self) {
-        start_of_function("ProjectData", "rebuild_dependency_trackers");
-
         fn collect_variable_dependencies(
             variables: &[Variable],
             current_class_name: &str,
@@ -3203,7 +3203,6 @@ impl ProjectData {
         }
 
         self.dependency_trackers = trackers;
-        successful_exit("ProjectData", "rebuild_dependency_trackers");
     }
 
     /// Recomputes the import list for the class defined in `url`.
@@ -3216,7 +3215,6 @@ impl ProjectData {
     /// If the document or owning class cannot be found, the function logs a warning and
     /// returns early without modifying state.
     fn recompute_imports_for_url(&mut self, url: &Url) {
-        start_of_function("ProjectData", "recompute_imports_for_url");
         let (tree, content, class_name) = match self.get_document(url) {
             Some(d) => {
                 let Some(class_name) = d.class_name.clone() else {
@@ -3261,7 +3259,6 @@ impl ProjectData {
         if let Some(class) = self.global_semantic_model.classes.get_mut(class_id.0) {
             class.imports = imports;
         }
-        successful_exit("ProjectData", "recompute_imports_for_url");
     }
 
     /// Recompute direct `extends` (inheritance) dependencies for the class defined in `url`.
@@ -3270,7 +3267,6 @@ impl ProjectData {
     /// with direct parent `ClassId`s (when resolvable). This should be run before building the
     /// override index, which assumes direct parents only.
     fn recompute_extends_for_url(&mut self, url: &Url) {
-        start_of_function("ProjectData", "recompute_extends_for_url");
         let (tree, content, class_name) = match self.get_document(url) {
             Some(d) => {
                 let Some(class_name) = d.class_name.clone() else {
@@ -3333,7 +3329,6 @@ impl ProjectData {
         if let Some(class) = self.global_semantic_model.classes.get_mut(class_id.0) {
             class.inherited_classes = inherited;
         }
-        successful_exit("ProjectData", "recompute_extends_for_url");
     }
 
     /// Fetch a tracked document by URL.
@@ -3403,7 +3398,6 @@ impl ProjectData {
         url: &Url,
         point: Point,
     ) -> Option<(Url, Range)> {
-        start_of_function("ProjectData", "get_pub_var_symbol_from_current_scope");
         let (class_symbol_id, var_symbol_id, class_name) = {
             let Some(document) = self.get_document(url) else {
                 generic_exit_statements("ProjectData", "get_pub_var_symbol_from_current_scope");
@@ -3437,7 +3431,6 @@ impl ProjectData {
             generic_exit_statements("ProjectData", "get_pub_var_symbol_from_current_scope");
             return None;
         }
-        successful_exit("ProjectData", "get_pub_var_symbol_from_current_scope");
         Some((var_symbol.url.clone(), var_symbol.location))
     }
 
@@ -3452,12 +3445,10 @@ impl ProjectData {
         url: &Url,
         point: Point,
     ) -> Vec<(Url, Range)> {
-        start_of_function("ProjectData", "get_pub_variable_symbol");
         let mut locations = Vec::new();
         let var_in_scope = self.get_pub_var_symbol_from_current_scope(symbol_name, url, point);
         if var_in_scope.is_some() {
             locations.push(var_in_scope.unwrap());
-            successful_exit("ProjectData", "get_pub_variable_symbol");
             return locations;
         }
         let Some(symbol_defs_by_class) = self.pub_var_defs.get(symbol_name) else {
@@ -3494,7 +3485,6 @@ impl ProjectData {
                 locations.push((symbol.url.clone(), symbol.location));
             }
         }
-        successful_exit("ProjectData", "get_pub_variable_symbol");
         locations
     }
 
@@ -3510,7 +3500,6 @@ impl ProjectData {
         symbol_name: String,
         method_name: String,
     ) -> Vec<(Url, Range)> {
-        start_of_function("ProjectData", "get_variable_symbol_location");
         let mut locations = Vec::new();
         let Some(document) = self.get_document(&url) else {
             generic_exit_statements("ProjectData", "get_variable_symbol_location");
@@ -3773,7 +3762,6 @@ impl ProjectData {
                 locations.push((cls_url.clone(), sym.location));
             }
         }
-        // successful_exit("ProjectData", "get_method_overrides");
         locations
     }
 
@@ -3850,7 +3838,6 @@ impl ProjectState {
         file_type: FileType,
         version: i32,
     ) {
-        // start_of_function("ProjectState", "handle_document_opened");
         // Parse OUTSIDE lock
         let tree = if file_type == FileType::Cls {
             match self.parsers.cls.lock().parse(&text, None) {
@@ -3955,8 +3942,6 @@ impl ProjectState {
                 }
             }
         }
-
-        successful_exit("ProjectState", "handle_document_opened");
     }
 
     /// Wrapper to read document info from the inner `ProjectData`.
@@ -3978,12 +3963,12 @@ impl ProjectState {
             .update_document(url, tree, file_type, version, content);
     }
 
-    pub fn refactor_document(&self, url: &Url) -> Option<String> {
-        self.data.read().refactor_document(url)
+    pub fn refactor_document(&self, url: &Url, refactor_level: RefactorLevel) -> Option<String> {
+        self.data.read().refactor_document(url, refactor_level)
     }
 
-    pub fn refactor(&self) -> Vec<(String, Url)> {
-        self.data.read().refactor()
+    pub fn refactor(&self, refactor_level: RefactorLevel) -> Vec<(String, Url)> {
+        self.data.read().refactor(refactor_level)
     }
 
     /// Return the project root path, if initialized.

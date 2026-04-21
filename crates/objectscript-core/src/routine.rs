@@ -1,7 +1,7 @@
+use crate::common;
 use crate::common::{
     get_node_children, get_string_at_byte_range, is_routine_boundary_node,
-    is_routine_subroutine_header, routine_statement_item, successful_exit,
-    top_level_routine_statements,
+    is_routine_subroutine_header, routine_statement_item, top_level_routine_statements,
 };
 use crate::parse_structures::{
     OldDottedDoMatch, PrivateProcedureId, PrivateSubroutineId, Procedure, PublicProcedureId,
@@ -10,7 +10,7 @@ use crate::parse_structures::{
 use crate::procedure::initial_build_procedure;
 use crate::subroutine::initial_build_subroutine;
 use std::collections::{HashMap, HashSet};
-use tree_sitter::{Language, Node, Parser, Point, Query, QueryCursor, Range, StreamingIterator};
+use tree_sitter::{Language, Node, Point, Query, QueryCursor, Range, StreamingIterator};
 use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 
 fn make_range(start_point: Point, end_point: Point, start_byte: usize, end_byte: usize) -> Range {
@@ -118,7 +118,6 @@ impl Routine {
             }
         }
 
-        successful_exit("Routine", "initial_build");
         (procedures, subroutines)
     }
 
@@ -212,21 +211,6 @@ fn containing_dotted_statement_depth(node: Node) -> usize {
     0
 }
 
-fn detect_newline(content: &str) -> &'static str {
-    if content.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    }
-}
-
-fn line_end_inclusive(content: &str, byte_index: usize) -> usize {
-    let tail = content.get(byte_index..).unwrap_or("");
-    tail.find('\n')
-        .map(|offset| byte_index + offset + 1)
-        .unwrap_or(content.len())
-}
-
 fn is_quit_statement_line(line: &str) -> bool {
     let trimmed = line.trim_start();
     let lower = trimmed.to_ascii_lowercase();
@@ -251,7 +235,7 @@ fn extend_past_blank_lines(content: &str, mut byte_index: usize) -> usize {
             return content.len();
         }
 
-        let next_end = line_end_inclusive(content, byte_index);
+        let next_end = common::line_end_inclusive(content, byte_index);
         let line = content
             .get(byte_index..next_end)
             .unwrap_or("")
@@ -332,12 +316,12 @@ fn collect_dotted_block_lines(
     start_byte: usize,
     body_depth: usize,
 ) -> Option<(Vec<std::ops::Range<usize>>, Vec<String>)> {
-    let mut cursor = line_end_inclusive(content, start_byte);
+    let mut cursor = common::line_end_inclusive(content, start_byte);
     let mut line_ranges = Vec::new();
     let mut lifted_lines = Vec::new();
 
     while cursor < content.len() {
-        let next_end = line_end_inclusive(content, cursor);
+        let next_end = common::line_end_inclusive(content, cursor);
         let line = content
             .get(cursor..next_end)
             .unwrap_or("")
@@ -613,40 +597,6 @@ fn build_command_do_replacement(
     Some(replacement)
 }
 
-fn parse_routine_tree(content: &str) -> Option<tree_sitter::Tree> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
-        .ok()?;
-    parser.parse(content, None)
-}
-
-/*
-#[derive(Clone, Debug)]
-pub struct OldDottedDoMatch {
-    pub command_do_range: std::ops::Range<usize>,
-    pub keyword_do_old_range: std::ops::Range<usize>,
-    pub do_statement_after_ranges: Vec<std::ops::Range<usize>>,
-    pub dotted_statement_ranges: Vec<std::ops::Range<usize>>,
-    pub enclosing_member_range: std::ops::Range<usize>,
-    pub enclosing_member_name: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct GeneratedRoutineBlock {
-    pub name: String,
-    pub text: String,
-    pub insert_at: usize,
-}
-
-#[derive(Clone, Debug)]
-pub struct RefactorStep {
-    pub replace_range: std::ops::Range<usize>,
-    pub replacement: String,
-    pub generated_block: GeneratedRoutineBlock,
-}
-    */
-
 /// Given a Node, finds the smallest old-style dotted `Do` command within it.
 pub fn get_command_do(root: Node, language: Language, content: &str) -> Option<OldDottedDoMatch> {
     let query = Query::new(
@@ -727,7 +677,7 @@ pub fn get_command_do(root: Node, language: Language, content: &str) -> Option<O
 }
 
 fn refactor_old_dotted_do_once(content: &str) -> Option<String> {
-    let tree = parse_routine_tree(content)?;
+    let tree = common::parse_routine_tree(content)?;
     let root = tree.root_node();
     let language = LANGUAGE_OBJECTSCRIPT_ROUTINE.into();
     let old_do_match = get_command_do(root, language, content)?;
@@ -739,7 +689,7 @@ fn refactor_old_dotted_do_once(content: &str) -> Option<String> {
         &old_do_match.enclosing_member_range,
         old_do_match.enclosing_member_name.as_str(),
     );
-    let newline = detect_newline(content);
+    let newline = common::detect_newline(content);
     let generated_text = build_generated_subroutine_text(
         content,
         insert_at,

@@ -1,7 +1,6 @@
 use crate::common::{
     find_class_method_calls_in_expression, find_return_type, find_var_type_from_expression,
-    generic_skipping_statements, get_node_children, get_string_at_byte_range, start_of_function,
-    successful_exit,
+    generic_skipping_statements, get_node_children, get_string_at_byte_range,
 };
 use crate::parse_structures::{ReturnType, VarType, Variable};
 use tree_sitter::{Node, Range};
@@ -22,10 +21,6 @@ pub fn build_variable_from_set_argument_rhs(
     is_public: bool,
     var_range: Range,
 ) -> (Variable, Range, Vec<String>, Vec<(String, String)>) {
-    start_of_function(
-        "Building Variable (No Struct)",
-        "build_variable_from_set_argument_rhs",
-    );
     let mut var_refs = Vec::new();
     // (class name, method name)
     let mut method_refs = Vec::new();
@@ -47,11 +42,6 @@ pub fn build_variable_from_set_argument_rhs(
         //     property_refs.push(property_name);
         // }
     }
-    successful_exit(
-        "Building Variable (No Struct)",
-        "build_variable_from_set_argument_rhs",
-    );
-
     (
         Variable::new(var_name, None, argument_value, is_public, is_oref),
         var_range,
@@ -75,10 +65,6 @@ pub fn build_variable_from_argument(
     is_public: bool,
     var_name_range: Range,
 ) -> (Variable, Range, Vec<String>, Vec<(String, String)>) {
-    start_of_function(
-        "Building Variable (No Struct)",
-        "build_variable_from_argument",
-    );
     let children = get_node_children(node.clone());
     let mut argument_type = None;
     let mut argument_values = Vec::new();
@@ -153,10 +139,6 @@ pub fn build_variable_from_argument(
             }
         }
     }
-    successful_exit(
-        "Building Variable (No Struct)",
-        "build_variable_from_argument",
-    );
     (
         Variable::new(var_name, argument_type, argument_values, is_public, is_oref),
         var_name_range,

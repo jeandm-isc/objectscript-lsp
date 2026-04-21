@@ -2,11 +2,11 @@ use crate::server::BackendWrapper;
 use tower_lsp::{LspService, Server};
 #[cfg(test)]
 mod backend_testing;
+mod common;
 mod lsp;
 mod server;
 #[cfg(test)]
 mod test;
-mod common;
 
 #[tokio::main]
 async fn main() {

@@ -6,3 +6,8 @@ test
 
 
 
+ WHILE 1=$LISTNEXT(mylist,ptr,value),sampcnt<sampmax {
+   WRITE value," is item ",sampcnt,!
+   SET sampcnt=sampcnt+1
+ }
+  while(x=2) {}

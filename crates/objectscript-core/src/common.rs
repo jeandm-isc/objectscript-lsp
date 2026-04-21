@@ -1,7 +1,7 @@
 use crate::dependency_tracker::MethodCallSite;
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
-    ClassId, CodeMode, Language, ReturnType, UnresolvedCallSite, VarType,
+    ClassId, CodeMode, FileType, IfAndElse, Language, OldStatement, ReturnType, StatementType, UnresolvedCallSite, VarType,
 };
 use crate::scope_structures::{ClassGlobalSymbolId, RoutineGlobalSymbolId, ScopeId};
 use crate::scope_tree::ScopeTree;
@@ -10,7 +10,12 @@ use std::collections::HashMap;
 use std::ops::Range as CoreRange;
 use std::path::Path;
 use tower_lsp::lsp_types::{Position, Range as LspRange, Url};
-use tree_sitter::{Node, Point, Range as TsRange, Range, Tree, TreeCursor};
+use tree_sitter::{
+    Node, Parser, Point, Query, QueryCursor, Range as TsRange, Range, StreamingIterator, Tree,
+    TreeCursor,
+};
+use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT_UDL;
+use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
 
 pub fn print_statements_exit_method_overrides_fn(
     method_name: &str,
@@ -61,13 +66,6 @@ pub fn point_to_lsp_position(text: &str, p: Point) -> Position {
             break;
         }
     }
-
-    // eprintln!(
-    //     "Position is: line: {}, character: {}",
-    //     p.row as u32, utf16_units
-    // );
-    // successful_exit("COMMON (no struct)", "point_to_lsp_position");
-
     Position {
         line: p.row as u32,
         character: utf16_units,
@@ -75,7 +73,6 @@ pub fn point_to_lsp_position(text: &str, p: Point) -> Position {
 }
 
 fn line_starts(text: &str) -> Vec<usize> {
-    // start_of_function("COMMON (no struct)", "line_starts");
     let mut starts = Vec::new();
     starts.push(0); // line 0 starts at byte 0
 
@@ -85,8 +82,8 @@ fn line_starts(text: &str) -> Vec<usize> {
         }
     }
 
-    starts.push(text.len()); // sentinel
-                             // successful_exit("COMMON (no struct)", "line_starts");
+    starts.push(text.len());
+
     starts
 }
 
@@ -107,8 +104,6 @@ fn line_starts(text: &str) -> Vec<usize> {
 /// - If `starts` is missing the sentinel, too short, or contains out-of-range offsets,
 ///   prints a warning and returns `(len, len, len)`.
 fn line_bounds(text: &str, starts: &[usize], row: usize) -> (usize, usize, usize) {
-    // start_of_function("COMMON (no struct)", "line_bounds");
-
     let len = text.len();
 
     // Need at least one line start + sentinel
@@ -135,7 +130,6 @@ fn line_bounds(text: &str, starts: &[usize], row: usize) -> (usize, usize, usize
     let eof_row = starts.len() - 1; // last entry is sentinel
     if row >= eof_row {
         // out of range row => "EOF bounds"
-        // successful_exit("COMMON (no struct)", "line_bounds");
         eprintln!("Info: Out of range, EOF bounds");
         return (len, len, len);
     }
@@ -159,7 +153,6 @@ fn line_bounds(text: &str, starts: &[usize], row: usize) -> (usize, usize, usize
         end_incl
     };
 
-    // successful_exit("COMMON (no struct)", "line_bounds");
     (start, end_incl, end_excl)
 }
 
@@ -183,7 +176,6 @@ fn line_bounds(text: &str, starts: &[usize], row: usize) -> (usize, usize, usize
 /// - `row` is zero-based, matching both LSP and Tree-sitter.
 /// - The returned `column` is a byte offset within the line (0-based).
 pub fn position_to_point(text: &str, position: Position) -> Point {
-    // start_of_function("COMMON (no struct)", "position_to_point");
     let starts = line_starts(text);
     let row = position.line as usize;
 
@@ -211,7 +203,6 @@ pub fn position_to_point(text: &str, position: Position) -> Point {
         remaining -= u16;
         col_bytes += ch.len_utf8();
     }
-    // successful_exit("COMMON (no struct)", "position_to_point");
     Point {
         row,
         column: col_bytes,
@@ -227,10 +218,8 @@ pub fn position_to_point(text: &str, position: Position) -> Point {
 /// This function performs the conversion by translating both `start_point` and `end_point`
 /// via `point_to_lsp_position`.
 pub fn ts_range_to_lsp_range(text: &str, r: TsRange) -> LspRange {
-    // start_of_function("COMMON (no struct)", "ts_range_to_lsp_range");
     let start = point_to_lsp_position(text, r.start_point);
     let end = point_to_lsp_position(text, r.end_point);
-    // successful_exit("COMMON (no struct)", "ts_range_to_lsp_range");
     LspRange { start, end }
 }
 
@@ -253,7 +242,6 @@ pub fn ts_range_to_lsp_range(text: &str, r: TsRange) -> LspRange {
 /// - The returned value is a byte index into `text` (suitable for slicing on UTF-8
 ///   boundaries, assuming `point.column` came from Tree-sitter / valid byte columns).
 pub fn point_to_byte(text: &str, point: Point) -> usize {
-    // start_of_function("COMMON (no struct)", "point_to_byte");
     let starts = line_starts(text);
 
     // starts has a sentinel at text.len(), so EOF row is starts.len() - 1
@@ -262,7 +250,6 @@ pub fn point_to_byte(text: &str, point: Point) -> usize {
     // If point is on EOF row (or beyond), it's EOF byte offset
     if point.row >= eof_row {
         eprintln!("Info: reached the EOF row");
-        successful_exit("COMMON (no struct)", "point_to_byte");
         return text.len();
     }
 
@@ -271,7 +258,6 @@ pub fn point_to_byte(text: &str, point: Point) -> usize {
     // Clamp column to the visible line (excluding '\n')
     let max_col = line_end_excl.saturating_sub(line_start);
     let col = point.column.min(max_col);
-    // successful_exit("COMMON (no struct)", "point_to_byte");
     line_start + col
 }
 
@@ -280,7 +266,6 @@ pub fn point_to_byte(text: &str, point: Point) -> usize {
 /// Newlines increment `row` and reset `column`; other chars add their UTF-8 byte length.
 
 pub fn advance_point(mut row: usize, mut column: usize, changed_text: &str) -> Point {
-    // start_of_function("COMMON (no struct)", "advance_point");
     for c in changed_text.chars() {
         if c == '\n' {
             row += 1;
@@ -289,16 +274,13 @@ pub fn advance_point(mut row: usize, mut column: usize, changed_text: &str) -> P
             column += c.len_utf8();
         }
     }
-    // successful_exit("COMMON (no struct)", "advance_point");
     Point { row, column }
 }
 
 /// Returns a Vec of all named children nodes for a given Tree Sitter Node.
 pub fn get_node_children(node: Node) -> Vec<Node> {
-    // start_of_function("COMMON (no struct)", "get_node_children");
     let mut cursor = node.walk();
     let result = node.named_children(&mut cursor).collect::<Vec<Node>>();
-    // successful_exit("COMMON (no struct)", "get_node_children");
     result
 }
 
@@ -446,7 +428,6 @@ pub fn top_level_routine_statements(root: Node) -> Vec<Node> {
 /// Returns `None` if no class definition/name is found or if the byte range is invalid; prints a
 /// warning on unexpected/mismatched structure.
 pub fn get_class_name_from_root(content: &str, node: Node) -> Option<String> {
-    // start_of_function("COMMON (no struct)", "get_class_name_from_root");
     let Some(class_def) = find_class_definition(node) else {
         generic_exit_statements("COMMON (no struct)", "get_class_name_from_root");
         return None;
@@ -465,7 +446,6 @@ pub fn get_class_name_from_root(content: &str, node: Node) -> Option<String> {
         generic_exit_statements("COMMON (no struct)", "get_class_name_from_root");
         return None;
     };
-    // successful_exit("COMMON (no struct)", "get_class_name_from_root");
     Some(class_name.to_string())
 }
 
@@ -473,13 +453,11 @@ pub fn get_class_name_from_root(content: &str, node: Node) -> Option<String> {
 ///
 /// Logs a warning and returns `None` if the range is out of bounds.
 pub fn get_string_at_byte_range(content: &str, range: CoreRange<usize>) -> Option<String> {
-    // start_of_function("COMMON (no struct)", "get_string_at_byte_range");
     let Some(s) = content.get(range) else {
         eprintln!("Couldn't get string from given byte range");
         generic_exit_statements("COMMON (no struct)", "get_string_at_byte_range");
         return None;
     };
-    // successful_exit("COMMON (no struct)", "get_string_at_byte_range");
     Some(s.to_string())
 }
 
@@ -524,57 +502,25 @@ pub fn clear_string_at_byte_range(
 /// byte range when needed (e.g., `gvn`, `lvn`, instance variables). Returns `None` for unknown
 /// or unsupported node kinds.
 pub fn get_expr_atom_var_type(node: Node, content: &str) -> Option<VarType> {
-    // start_of_function("COMMON (no struct)", "get_expr_atom_var_type");
     let Some(node) = node.named_child(0) else {
         generic_exit_statements("COMMON (no struct)", "get_expr_atom_var_type");
         return None;
     };
     match node.kind() {
-        "json_object_literal" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::JsonObjectLiteral)
-        }
-        "json_array_literal" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::JsonArrayLiteral)
-        }
-        "string_literal" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::String)
-        }
-        "numeric_literal" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::Number)
-        }
-        "relative_dot_method" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::RelativeDotMethod)
-        }
-        "relative_dot_property" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::RelativeDotProperty)
-        }
-        "relative_dot_parameter" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::RelativeDotParameter)
-        }
+        "json_object_literal" => Some(VarType::JsonObjectLiteral),
+        "json_array_literal" => Some(VarType::JsonArrayLiteral),
+        "string_literal" => Some(VarType::String),
+        "numeric_literal" => Some(VarType::Number),
+        "relative_dot_method" => Some(VarType::RelativeDotMethod),
+        "relative_dot_property" => Some(VarType::RelativeDotProperty),
+        "relative_dot_parameter" => Some(VarType::RelativeDotParameter),
         "oref_chain_expr" => {
             // either a method call or
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
             Some(VarType::OrefChainExpr)
         }
-        "class_method_call" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::ClassMethodCall)
-        }
-        "class_parameter_ref" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::ClassParameterRef)
-        }
-        "superclass_method_call" => {
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
-            Some(VarType::SuperclassMethodCall)
-        }
+        "class_method_call" => Some(VarType::ClassMethodCall),
+        "class_parameter_ref" => Some(VarType::ClassParameterRef),
+        "superclass_method_call" => Some(VarType::SuperclassMethodCall),
         "system_defined_function" => {
             let has_dynamic_method_child = get_node_children(node)
                 .into_iter()
@@ -589,12 +535,10 @@ pub fn get_expr_atom_var_type(node: Node, content: &str) -> Option<VarType> {
         }
         "gvn" => {
             let var_name = content[node.byte_range()].to_string();
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
             Some(VarType::VarRef(var_name))
         }
         "lvn" => {
             let var_name = content[node.byte_range()].to_string();
-            // successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
             Some(VarType::VarRef(var_name))
         }
         "instance_variable" => {
@@ -608,7 +552,6 @@ pub fn get_expr_atom_var_type(node: Node, content: &str) -> Option<VarType> {
                     return None;
                 }
             };
-            successful_exit("COMMON (no struct)", "get_expr_atom_var_type");
             Some(VarType::InstanceVariable(property_name))
         }
         _ => {
@@ -624,7 +567,6 @@ pub fn get_expr_atom_var_type(node: Node, content: &str) -> Option<VarType> {
 ///
 /// Unrecognized names return `ReturnType::Other(typename)` and are logged as unimplemented.
 pub fn find_return_type(typename: String) -> Option<ReturnType> {
-    // start_of_function("COMMON (no struct)", "find_return_type");
     let result = match typename.as_str() {
         "%exactstring" | "%enumstring" | "%string" | "%char" => Some(ReturnType::String),
         "%bigint" | "%smallint" | "%integer" | "%posixtime" | "%counter" => {
@@ -643,10 +585,7 @@ pub fn find_return_type(typename: String) -> Option<ReturnType> {
     };
 
     match result {
-        Some(_) => {
-            // successful_exit("COMMON (no struct)", "get_return_type");
-            result
-        }
+        Some(_) => result,
         None => {
             generic_exit_statements("get_return_type", "get_return_type");
             result
@@ -659,7 +598,6 @@ pub fn find_return_type(typename: String) -> Option<ReturnType> {
 /// Handles parenthetical, nested, unary, and simple binary expressions by recursively descending
 /// into expression tails. Unsupported operator/atom kinds are skipped with a warning.
 pub fn find_var_type_from_expression(node: Node, content: &str) -> Vec<VarType> {
-    // start_of_function("COMMON (no struct)", "find_var_type_from_expression");
     let mut var_types = Vec::new();
     let children = get_node_children(node);
     let Some(&node_child) = children.get(0) else {
@@ -748,7 +686,6 @@ pub fn find_var_type_from_expression(node: Node, content: &str) -> Vec<VarType> 
             continue;
         }
     }
-    // successful_exit("COMMON (no struct)", "find_var_type_from_expression");
     var_types
 }
 
@@ -757,7 +694,6 @@ pub fn find_var_type_from_expression(node: Node, content: &str) -> Vec<VarType> 
 /// `keyword_type` selects the parent node type, and `filter` is matched as a substring against
 /// child `"type"` values. Returns the matched type string or `""` if not found/parsable.
 pub fn get_keyword(keyword_type: &str, filter: &str) -> String {
-    // start_of_function("COMMON (no struct)", "get_keyword");
     let json = tree_sitter_objectscript::NODE_TYPES; // &'static str
 
     let v: Value = match serde_json::from_str(json) {
@@ -810,14 +746,12 @@ pub fn get_keyword(keyword_type: &str, filter: &str) -> String {
 /// Creates a new `ScopeTree` rooted at `class_symbol_id`, then walks the syntax tree and adds
 /// scopes for nodes considered "scope nodes" (see `cls_is_scope_node`).
 pub fn initial_build_scope_tree(tree: Tree, class_symbol_id: ClassGlobalSymbolId) -> ScopeTree {
-    start_of_function("COMMON (no struct)", "initial_build_scope_tree");
     let mut scope_tree = ScopeTree::new_for_class(class_symbol_id);
     let mut scope_stack = vec![scope_tree.root];
 
     let root = tree.root_node();
     build_scope_skeleton(root, &mut scope_tree, &mut scope_stack);
 
-    successful_exit("COMMON (no struct)", "initial_build_scope_tree");
     scope_tree
 }
 
@@ -825,7 +759,6 @@ pub fn initial_build_routine_scope_tree(
     tree: Tree,
     routine_symbol_id: RoutineGlobalSymbolId,
 ) -> ScopeTree {
-    start_of_function("COMMON (no struct)", "initial_build_routine_scope_tree");
     let mut scope_tree = ScopeTree::new_for_routine(routine_symbol_id);
     let root = tree.root_node();
     let statements = top_level_routine_statements(root);
@@ -891,7 +824,6 @@ pub fn initial_build_routine_scope_tree(
         }
     }
 
-    successful_exit("COMMON (no struct)", "initial_build_routine_scope_tree");
     scope_tree
 }
 
@@ -963,9 +895,6 @@ pub fn method_name_from_identifier_node(
     content: &str,
     mut iteration: usize,
 ) -> Option<String> {
-    if iteration == 0 {
-        start_of_function("COMMON (no struct)", "method_name_from_identifier_node");
-    }
     if iteration > 10 {
         eprintln!("Iteration MAX reached");
         generic_exit_statements("COMMON (no struct)", "method_name_from_identifier_node");
@@ -974,7 +903,6 @@ pub fn method_name_from_identifier_node(
     match node.kind() {
         "class_statement" | "class_definition" | "class_body" => {
             eprintln!("Node parent is not method definition");
-            successful_exit("COMMON (no struct)", "method_name_from_identifier_node");
             None
         }
         "method_definition" => {
@@ -988,7 +916,6 @@ pub fn method_name_from_identifier_node(
                 generic_exit_statements("COMMON (no struct)", "method_name_from_identifier_node");
                 return None;
             };
-            successful_exit("COMMON (no struct)", "method_name_from_identifier_node");
             Some(method_name.to_string())
         }
         _ => {
@@ -1011,10 +938,6 @@ pub fn get_class_and_method_name_from_class_method_call(
     node: Node,
     content: &str,
 ) -> Option<(String, String)> {
-    start_of_function(
-        "COMMON (no struct)",
-        "get_class_and_method_name_from_class_method_call",
-    );
     if node.kind() != "class_method_call" {
         eprintln!(
             "Warning: expected class_method_call node, got kind {:?}",
@@ -1100,11 +1023,6 @@ pub fn get_class_and_method_name_from_class_method_call(
         );
         return None;
     };
-
-    successful_exit(
-        "COMMON (no struct)",
-        "get_class_and_method_name_from_class_method_call",
-    );
     Some((class_name, method_name))
 }
 
@@ -1196,11 +1114,6 @@ pub fn find_class_method_calls_in_expression(
     node: Node,
     content: &str,
 ) -> (bool, Vec<(String, String)>) {
-    start_of_function(
-        "COMMON (no struct)",
-        "find_class_method_calls_in_expression",
-    );
-
     fn walk(node: Node, content: &str, found_new: &mut bool, calls: &mut Vec<(String, String)>) {
         match node.kind() {
             "class_method_call" => {
@@ -1246,10 +1159,6 @@ pub fn find_class_method_calls_in_expression(
     let mut calls = Vec::new();
     walk(node, content, &mut found_new, &mut calls);
 
-    successful_exit(
-        "COMMON (no struct)",
-        "find_class_method_calls_in_expression",
-    );
     (found_new, calls)
 }
 
@@ -1268,7 +1177,6 @@ pub fn build_method_calls(
     method_definition_node: Node,
     content: &str,
 ) -> Vec<UnresolvedCallSite> {
-    start_of_function("No struct", "build_method_calls");
     fn walk(node: Node, current_class: &str, content: &str, out: &mut Vec<UnresolvedCallSite>) {
         match node.kind() {
             "class_method_call" => {
@@ -1378,7 +1286,6 @@ pub fn build_method_calls(
 
     let mut out = Vec::new();
     walk(method_definition_node, current_class, content, &mut out);
-    successful_exit("COMMON (no struct)", "build_method_calls");
     out
 }
 
@@ -1400,7 +1307,6 @@ pub fn handle_method_keywords(
     bool,
     Vec<String>,
 )> {
-    // start_of_function("COMMON: No struct", "handle_method_keywords");
     let mut is_procedure_block: Option<bool> = None;
     let mut is_public = true;
     let mut public_variables = Vec::new();
@@ -1561,7 +1467,6 @@ pub fn handle_method_keywords(
     if codemode.is_none() {
         codemode = Some(CodeMode::Code);
     }
-    // successful_exit("COMMON: no struct", "handle_method_keywords");
     Some((
         is_procedure_block,
         language,
@@ -1569,18 +1474,6 @@ pub fn handle_method_keywords(
         is_public,
         public_variables,
     ))
-}
-
-pub fn successful_exit(struct_name: &str, function_name: &str) {
-    eprintln!("Leaving {struct_name} function:{function_name}. Successfully reached the end");
-    eprintln!("------------------------");
-    eprintln!();
-}
-
-pub fn start_of_function(struct_name: &str, function_name: &str) {
-    eprintln!("------------------------");
-    eprintln!("In {struct_name} function: {function_name}...");
-    eprintln!();
 }
 
 pub fn generic_exit_statements(struct_name: &str, function_name: &str) {
@@ -1598,6 +1491,896 @@ pub fn generic_skipping_statements(function_name: &str, struct_name: &str, struc
     );
     eprintln!("------------------------");
     eprintln!();
+}
+
+/// Resolve a list of `UnresolvedCallSite`s into concrete `MethodCallSite`s.
+///
+/// Uses `classes_map` to map callee class names to `ClassId`, then uses `idx.effective_public_methods`
+/// to resolve the callee method to a `PublicMethodRef` (if known and public).
+///
+/// Any call that cannot be resolved remains with `callee_symbol = None`. The returned call sites
+/// retain the original `call_range` and `arg_ranges` for later navigation/highlighting.
+pub fn build_method_calls_from_unresolved(
+    classes_map: HashMap<String, ClassId>,
+    idx: OverrideIndex,
+    unresolved_call_site: Vec<UnresolvedCallSite>,
+    method_name: String,
+) -> Vec<MethodCallSite> {
+    let new_sites: Vec<MethodCallSite> = unresolved_call_site
+        .into_iter()
+        .map(|call| {
+            let callee_symbol = classes_map
+                .get(&call.callee_class)
+                .copied()
+                .and_then(|callee_class_id| idx.effective_public_methods.get(&callee_class_id))
+                .and_then(|tbl| tbl.get(&call.callee_method).copied());
+
+            MethodCallSite {
+                caller_method: method_name.clone(),
+                callee_class: call.callee_class,
+                callee_method: call.callee_method,
+                callee_symbol,
+                call_range: call.call_range,
+                arg_ranges: call.arg_ranges,
+            }
+        })
+        .collect();
+    new_sites
+}
+
+pub fn collect_error_nodes<'tree>(root: Node<'tree>) -> Vec<Node<'tree>> {
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    visit_errors(root, &mut cursor, &mut out);
+    out
+}
+
+fn visit_errors<'tree>(
+    node: Node<'tree>,
+    cursor: &mut TreeCursor<'tree>,
+    out: &mut Vec<Node<'tree>>,
+) {
+    if !node.has_error() && !node.is_error() && !node.is_missing() {
+        return;
+    }
+
+    if node.is_error() || node.is_missing() {
+        out.push(node);
+    }
+
+    if cursor.goto_first_child() {
+        loop {
+            let child = cursor.node();
+            visit_errors(child, cursor, out);
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+        cursor.goto_parent();
+    }
+}
+
+fn refactor_old_if_else_statement_argumentless(content: &str, root: Node, language: tree_sitter::Language, query_str: &str) -> Option<String> {
+    let old_match = get_if_else_statements(root, language, content, query_str)?;
+    let open_brace_at = old_match.if_statement.keyword_old_range.end;
+    // this has to have at least one statement, otherwise it wouldn't have matched as argumentless
+    let last_statement_end = old_match.else_statement.statement_ranges.last()?.end;
+    let newline = detect_newline(content);
+    let base_indent = line_indent_before(content, open_brace_at);
+    let statement_indent = format!("{base_indent}   ");
+    let if_statements = normalized_statement_lines(content, old_match.if_statement.statement_ranges.as_slice())?;
+    let else_statements = normalized_statement_lines(content, old_match.else_statement.statement_ranges.as_slice())?;
+    let if_indent = line_indent_before(content, old_match.if_statement.keyword_old_range.start);
+    let mut replacement = String::from(" $TEST {");
+    replacement.push_str(newline);
+    replacement.push_str(
+        if_statements
+            .iter()
+            .map(|statement| format!("{statement_indent}{statement}"))
+            .collect::<Vec<_>>()
+            .join(newline)
+            .as_str(),
+    );
+    replacement.push_str(newline);
+    replacement.push_str(base_indent.as_str());
+    replacement.push('}');
+    replacement.push_str(newline);
+    replacement.push_str(if_indent.as_str());
+    replacement.push_str(" else");
+    replacement.push_str(" {");
+    replacement.push_str(newline);
+    replacement.push_str(
+        else_statements
+            .iter()
+            .map(|statement| format!("{statement_indent}{statement}"))
+            .collect::<Vec<_>>()
+            .join(newline)
+            .as_str(),
+    );
+    replacement.push_str(newline);
+    replacement.push_str(base_indent.as_str());
+    replacement.push('}');
+
+    let mut updated = content.to_string();
+    updated.replace_range(open_brace_at..last_statement_end, replacement.as_str());
+    Some(updated)
+
+}
+
+fn refactor_old_statement_argumentless(content: &str, file_type: FileType, query_str: &str, statement_type: StatementType) -> Option<String> { 
+    let tree;
+    let language: tree_sitter::Language;
+    if file_type == FileType::Routine {
+        tree = parse_routine_tree(content)?;
+        language = LANGUAGE_OBJECTSCRIPT_ROUTINE.into();
+    } else {
+        language = LANGUAGE_OBJECTSCRIPT_UDL.into();
+        tree = parse_cls_tree(content)?;
+    }
+    let root = tree.root_node();
+    let old_match;
+    if statement_type == StatementType::For {
+        old_match = get_for_statement(
+        root,
+        language,
+        content,
+        query_str,
+        )?;
+    } else if statement_type == StatementType::If {
+        old_match = get_conditional_statement(
+        root,
+        language,
+        content,
+        query_str,
+    )?; } else if statement_type == StatementType::Conditionals {
+        return refactor_old_if_else_statement_argumentless(content, root, language, query_str);
+    } else if statement_type == StatementType::Else {
+        return else_refactor(content, root, language, query_str);
+     }
+    else {
+        return None;
+    }
+    
+    let open_brace_at;
+    if statement_type == StatementType::If {
+        open_brace_at = old_match.keyword_old_range.end + " $TEST {".as_bytes().len();
+    }
+    else {
+        open_brace_at = old_match.keyword_old_range.end;
+    }
+    // this has to have at least one statement, otherwise it wouldn't have matched as argumentless
+    let last_statement_end = old_match.statement_ranges.last()?.end;
+    let newline = detect_newline(content);
+    let base_indent = line_indent_before(content, open_brace_at);
+    let statement_indent = format!("{base_indent}   ");
+    let statements = normalized_statement_lines(content, old_match.statement_ranges.as_slice())?;
+    let mut replacement;
+    if statement_type == StatementType::If {
+        replacement = String::from(" $TEST {");
+    }
+    else {
+        replacement = String::from(" {");
+    }
+    replacement.push_str(newline);
+    replacement.push_str(
+        statements
+            .iter()
+            .map(|statement| format!("{statement_indent}{statement}"))
+            .collect::<Vec<_>>()
+            .join(newline)
+            .as_str(),
+    );
+    replacement.push_str(newline);
+    replacement.push_str(base_indent.as_str());
+    replacement.push('}');
+
+    let mut updated = content.to_string();
+    updated.replace_range(old_match.keyword_old_range.end..last_statement_end, replacement.as_str());
+    Some(updated)
+
+}
+
+/// NOTE: This should only ever be called from refactor_conditionals()
+fn else_refactor(content: &str, root: Node,language: tree_sitter::Language, query_str: &str) -> Option<String> { 
+    let old_match = get_else_statement(root, language, content, query_str)?;
+    let keyword_start_at = old_match.keyword_old_range.start;
+    let open_brace_at = keyword_start_at + "if $TEST".as_bytes().len();
+    // this has to have at least one statement, otherwise it wouldn't have matched as argumentless
+    let last_statement_end = old_match.statement_ranges.last()?.end;
+    let newline = detect_newline(content);
+    let base_indent = line_indent_before(content, open_brace_at);
+    let statement_indent = format!("{base_indent}   ");
+    let statements = normalized_statement_lines(content, old_match.statement_ranges.as_slice())?;
+
+    let mut replacement= String::from("if $TEST {");
+    replacement.push_str(newline);
+    replacement.push_str(
+        statements
+            .iter()
+            .map(|statement| format!("{statement_indent}{statement}"))
+            .collect::<Vec<_>>()
+            .join(newline)
+            .as_str(),
+    );
+    replacement.push_str(newline);
+    replacement.push_str(base_indent.as_str());
+    replacement.push('}');
+
+    let mut updated = content.to_string();
+    updated.replace_range(keyword_start_at..last_statement_end, replacement.as_str());
+    Some(updated)
+    
+}
+
+// TODO
+// fn refactor_spacing_between_statements_within_block(content: &str, root: Node,language: tree_sitter::Language, query_str: &str) -> Option<String> { 
+//     let old_match = get_conditional_statement(root, language, content, query_str)?;
+//     let last_statement_end = old_match.statement_ranges.last()?.end;
+
+// }
+
+fn refactor_old_if_else_statement_argumentful(content: &str, root: Node, language: tree_sitter::Language, query_str: &str) -> Option<String> {
+    let old_match = get_if_else_statements(root, language, content, query_str)?;
+    let open_brace_at = old_match.if_statement
+        .last_expression_end_byte
+        .unwrap_or(old_match.if_statement.keyword_old_range.end);
+    let last_statement_end;
+    if old_match.else_statement.statement_ranges.is_empty() {
+        last_statement_end = open_brace_at;
+    } else {
+        last_statement_end = old_match.else_statement.statement_ranges.last()?.end;
+    }
+    let newline = detect_newline(content);
+    let base_indent = line_indent_before(content, open_brace_at);
+    let statement_indent = format!("{base_indent}   ");
+    let if_statements = normalized_statement_lines(content, old_match.if_statement.statement_ranges.as_slice())?;
+    let else_statements = normalized_statement_lines(content, old_match.else_statement.statement_ranges.as_slice())?;
+    let if_indent = line_indent_before(content, old_match.if_statement.keyword_old_range.start);
+
+    let mut replacement = String::from(" {");
+    replacement.push_str(newline);
+    replacement.push_str(
+        if_statements
+            .iter()
+            .map(|statement| format!("{statement_indent}{statement}"))
+            .collect::<Vec<_>>()
+            .join(newline)
+            .as_str(),
+    );
+    replacement.push_str(newline);
+    replacement.push_str(base_indent.as_str());
+    replacement.push('}');
+    replacement.push_str(newline);
+    replacement.push_str(if_indent.as_str());
+    replacement.push_str(" else");
+    replacement.push_str(" {");
+    replacement.push_str(newline);
+    replacement.push_str(
+        else_statements
+            .iter()
+            .map(|statement| format!("{statement_indent}{statement}"))
+            .collect::<Vec<_>>()
+            .join(newline)
+            .as_str(),
+    );
+    replacement.push_str(newline);
+    replacement.push_str(base_indent.as_str());
+    replacement.push('}');
+
+    let mut updated = content.to_string();
+    updated.replace_range(open_brace_at..last_statement_end, replacement.as_str());
+    Some(updated)
+}
+
+fn refactor_old_statement_argumentful(content: &str, file_type: FileType, query_str: &str, statement_type: StatementType) -> Option<String> { 
+    let tree;
+    let language: tree_sitter::Language;
+    if file_type == FileType::Routine {
+        tree = parse_routine_tree(content)?;
+        language = LANGUAGE_OBJECTSCRIPT_ROUTINE.into();
+    } else {
+        language = LANGUAGE_OBJECTSCRIPT_UDL.into();
+        tree = parse_cls_tree(content)?;
+    }
+    let root = tree.root_node();
+    let old_match;
+    if statement_type == StatementType::For {
+        old_match = get_for_statement(
+        root,
+        language,
+        content,
+        query_str,
+        )?;
+    } else if statement_type == StatementType::If  {
+        old_match = get_conditional_statement(
+        root,
+        language,
+        content,
+        query_str,
+    )?;
+    } else if statement_type == StatementType::Conditionals {
+        return refactor_old_if_else_statement_argumentful(content, root, language, query_str);
+    } else {
+        return None;
+    }
+    let last_statement_end;
+    let open_brace_at = old_match
+        .last_expression_end_byte
+        .unwrap_or(old_match.keyword_old_range.end);
+    if old_match.statement_ranges.is_empty() {
+        last_statement_end = open_brace_at;
+    } else {
+        last_statement_end = old_match.statement_ranges.last()?.end;
+    }
+
+    let newline = detect_newline(content);
+    let base_indent = line_indent_before(content, open_brace_at);
+    let statement_indent = format!("{base_indent}   ");
+    let statements = normalized_statement_lines(content, old_match.statement_ranges.as_slice())?;
+
+    let mut replacement = String::from(" {");
+    replacement.push_str(newline);
+    replacement.push_str(
+        statements
+            .iter()
+            .map(|statement| format!("{statement_indent}{statement}"))
+            .collect::<Vec<_>>()
+            .join(newline)
+            .as_str(),
+    );
+    replacement.push_str(newline);
+    replacement.push_str(base_indent.as_str());
+    replacement.push('}');
+
+    let mut updated = content.to_string();
+    updated.replace_range(open_brace_at..last_statement_end, replacement.as_str());
+    Some(updated)
+}
+
+fn refactor_old_if_statements(content: &str, file_type: FileType) -> String {
+    let mut current = content.to_string();
+    // first refactor if-else argumentful (if has a condition) pairs 
+    let query_str = r#"(source_file
+  (statement (command_if (keyword_old_if_refactor)) @command_if)
+  .
+  (statement (command_else))
+)"#;
+    while let Some(next) = refactor_old_statement_argumentful(current.as_str(), file_type.clone(), query_str, StatementType::Conditionals) {
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    let query_str = "(command_if (keyword_old_if_refactor)) @command_if";
+     while let Some(next) = refactor_old_statement_argumentful(current.as_str(), file_type.clone(), query_str, StatementType::If) {
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    // refactor if-else argumentless (if has no condition) pairs 
+    let query_str = r#"(source_file
+  (statement (command_if (keyword_old_if)) @command_if)
+  .
+  (statement (command_else))
+)"#;
+    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::Conditionals) {
+            if next == current {
+                break;
+            }
+            current = next;
+    }
+    let query_str = "(command_if (keyword_old_if)) @command_if";
+    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::If) {
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+
+    let query_str = "(command_else (keyword_oldelse)) @command_else";
+    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::Else) {
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn refactor_old_for_statements(content: &str, file_type: FileType) -> String {
+    let mut current = content.to_string();
+    let query_str = "(command_for (keyword_old_for_params)) @command_for";
+    while let Some(next) = refactor_old_statement_argumentful(current.as_str(), file_type.clone(), query_str, StatementType::For) {
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    let query_str = "(command_for (keyword_old_for_no_params)) @command_for";
+    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::For) {
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+pub fn refactor_for_statements(content: &str, file_type: FileType) -> String {
+    let updated_content_blocks = refactor_old_for_statements(content, file_type.clone());
+    let updated_content_clean = remove_unreached_code(updated_content_blocks.as_str(), file_type, "(command_for (keyword_for_infinite) @keyword)");
+    updated_content_clean
+
+}
+
+pub fn refactor_conditionals(content: &str, file_type: FileType) -> String {
+    let updated_content_if_refactored = remove_unreached_code(content, file_type.clone(), "(command_if (old_if_remove) @keyword)");
+    let updated_content_else_refactored = remove_unreached_code(updated_content_if_refactored.as_str(), file_type.clone(), "(command_else (old_else_remove) @keyword)");
+    let updated_final = refactor_old_if_statements(updated_content_else_refactored.as_str(), file_type.clone());
+    updated_final
+}
+
+pub fn detect_newline(content: &str) -> &'static str {
+    if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+pub fn parse_routine_tree(content: &str) -> Option<tree_sitter::Tree> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
+        .ok()?;
+    parser.parse(content, None)
+}
+
+pub fn parse_cls_tree(content: &str) -> Option<tree_sitter::Tree> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&LANGUAGE_OBJECTSCRIPT_UDL.into())
+        .ok()?;
+    parser.parse(content, None)
+}
+
+fn remove_unreached_code(content: &str, file_type: FileType, query_str: &str) -> String {
+    let mut updated_string = content.to_string();
+    let tree;
+    let language: tree_sitter::Language;
+    if file_type == FileType::Routine {
+        tree = parse_routine_tree(content);
+        language = LANGUAGE_OBJECTSCRIPT_ROUTINE.into();
+    } else {
+        language = LANGUAGE_OBJECTSCRIPT_UDL.into();
+        tree = parse_cls_tree(content);
+    }
+    let Some(tree) = tree else {
+        eprintln!("Error: Failed to parse tree");
+        return updated_string;
+    };
+    let root = tree.root_node();
+
+    let Some(query) = Query::new(&language, query_str).ok() else {
+        eprintln!("Error: failed to create query for {:?}", query_str);
+        return updated_string;
+    };
+    let mut cursor = QueryCursor::new();
+
+    let mut iter = cursor.matches(&query, root, content.as_bytes());
+    let mut nodes = Vec::new();
+    while let Some(m) = iter.next() {
+        nodes.push(m.captures[0].node);
+    }
+    nodes.sort_by_key(|node| std::cmp::Reverse(node.start_byte()));
+
+    for node in nodes {
+        if node.kind() != "old_if_remove" && node.kind() != "keyword_for_infinite" && node.kind() != "old_else_remove" {
+            eprintln!(
+                "Expected node to be marked for removal, but instead it was {:?}",
+                node.kind()
+            );
+            continue;
+        }
+        updated_string.replace_range(node.byte_range(), "");
+    }
+    updated_string
+}
+
+fn get_for_statement(root: Node,
+    language: tree_sitter::Language,
+    content: &str,
+    query_str: &str) -> Option<OldStatement> {
+        let query = Query::new(&language, query_str).ok()?;
+    let mut cursor = QueryCursor::new();
+
+    let mut iter = cursor.matches(&query, root, content.as_bytes());
+    let mut nodes = Vec::new();
+    while let Some(m) = iter.next() {
+        nodes.push(m.captures[0].node);
+    }
+
+    nodes.sort_by_key(|node| {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        (end - start, start)
+    });
+
+    for node in nodes {
+        let command_if_end_byte = node.end_byte();
+        let if_statement_children = get_node_children(node);
+        let mut expression_end_byte = None;
+        let mut keyword_range = None;
+        let mut statement_ranges = Vec::new();
+        for child in if_statement_children {
+            match child.kind() {
+                "for_parameter" => {
+                    expression_end_byte = Some(child.end_byte());
+                }
+                "statement" => {
+                    let range = std::ops::Range {
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    };
+                    statement_ranges.push(range);
+                }
+                "keyword_old_for_params" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+
+
+                }
+                "keyword_old_for_no_params" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                _ => {
+                    continue;
+                }
+            }
+        }
+        let Some(keyword_range) = keyword_range else {
+            eprintln!("Error: failed to find range for if statement keyword");
+            continue;
+        };
+
+        return Some(OldStatement {
+            last_expression_end_byte: expression_end_byte,
+            statement_ranges,
+            keyword_old_range: keyword_range,
+            command_end_byte: command_if_end_byte,
+        });
+    }
+
+    None
+
+}
+
+fn get_if_else_statements(
+    root: Node,
+    language: tree_sitter::Language,
+    content: &str,
+    query_str: &str,
+) -> Option<IfAndElse> {
+    let query = Query::new(&language, query_str).ok()?;
+    let mut cursor = QueryCursor::new();
+
+    let mut iter = cursor.matches(&query, root, content.as_bytes());
+    let mut nodes = Vec::new();
+    while let Some(m) = iter.next() {
+        nodes.push(m.captures[0].node);
+    }
+
+    nodes.sort_by_key(|node| {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        (end - start, start)
+    });
+
+    for node in nodes {
+        let Some(statement_node) = node.parent() else {
+            eprintln!("Error: Expected statement node, Failed to find parent node for command_if node");
+            continue;
+        };
+        let Some(else_statement_node) = statement_node.next_named_sibling() else {
+            eprintln!("Error: Expected else statement node, Failed to find next named sibling for if statement node");
+            continue;
+        };
+        let Some(else_node) = else_statement_node.named_child(0) else { 
+            eprintln!("Error: Expected else node, Failed to find named child for else statement node");
+            continue;
+        };
+        if else_node.kind() != "command_else" {
+            eprintln!("Expected node to be command_else, but found {:?}", else_node.kind());
+            continue;
+        }
+        let command_else_end_byte = else_node.end_byte();
+        let else_statement_children = get_node_children(else_node);
+        let command_if_end_byte = node.end_byte();
+        let if_statement_children = get_node_children(node);
+        let mut expression_end_byte = None;
+        let mut keyword_range = None;
+        let mut statement_ranges = Vec::new();
+        for child in if_statement_children {
+            match child.kind() {
+                "expression" => {
+                    expression_end_byte = Some(child.end_byte());
+                }
+                "statement" => {
+                    let range = std::ops::Range {
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    };
+                    statement_ranges.push(range);
+                }
+                "keyword_old_if_refactor" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                "keyword_old_if" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                _ => {
+                    continue;
+                }
+            }
+        }
+
+        let Some(keyword_range) = keyword_range else {
+            eprintln!("Error: failed to find range for if statement keyword");
+            continue;
+        };
+
+        let if_statement = OldStatement {
+            last_expression_end_byte: expression_end_byte,
+            statement_ranges,
+            keyword_old_range: keyword_range,
+            command_end_byte: command_if_end_byte,
+        };
+
+        let mut else_statement_ranges = Vec::new();
+        let mut else_keyword_range = None;
+
+        for child in else_statement_children {
+            match child.kind() {
+                "statement" => {
+                    let range = std::ops::Range {
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    };
+                    else_statement_ranges.push(range);
+                }
+                "keyword_oldelse" => {
+                    else_keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                _ => {
+                    continue;
+                }
+            }
+        }
+        let Some(else_keyword_range) = else_keyword_range else {
+            eprintln!("Error: failed to find range for else statement keyword");
+            continue;
+        };
+
+        let else_statement = OldStatement {
+            last_expression_end_byte: None,
+            statement_ranges: else_statement_ranges,
+            keyword_old_range: else_keyword_range,
+            command_end_byte: command_else_end_byte,
+        };
+
+
+       
+        return Some(IfAndElse { if_statement, else_statement });
+    }
+
+    None
+
+
+
+}
+
+fn get_else_statement(
+    root: Node,
+    language: tree_sitter::Language,
+    content: &str,
+    query_str: &str) -> Option<OldStatement> {
+    let query = Query::new(&language, query_str).ok()?;
+    let mut cursor = QueryCursor::new();
+
+    let mut iter = cursor.matches(&query, root, content.as_bytes());
+    let mut nodes = Vec::new();
+    while let Some(m) = iter.next() {
+        nodes.push(m.captures[0].node);
+    }
+
+    nodes.sort_by_key(|node| {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        (end - start, start)
+    });
+
+    for node in nodes {
+        let mut else_statement_ranges = Vec::new();
+        let mut else_keyword_range = None;
+        let command_else_end_byte = node.end_byte();
+        let children = get_node_children(node);
+
+        for child in children {
+            match child.kind() {
+                "statement" => {
+                    let range = std::ops::Range {
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    };
+                    else_statement_ranges.push(range);
+                }
+                "keyword_oldelse" => {
+                    else_keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                _ => {
+                    continue;
+                }
+            }
+        }
+        let Some(else_keyword_range) = else_keyword_range else {
+            eprintln!("Error: failed to find range for else statement keyword");
+            continue;
+        };
+        return Some(OldStatement {
+            last_expression_end_byte: None,
+            statement_ranges: else_statement_ranges,
+            keyword_old_range: else_keyword_range,
+            command_end_byte: command_else_end_byte,
+        });
+    }
+    None
+
+}
+
+
+fn get_conditional_statement(
+    root: Node,
+    language: tree_sitter::Language,
+    content: &str,
+    query_str: &str,
+) -> Option<OldStatement> {
+    eprintln!("Content {:?}, root {:?}, query_str {:?}", content, root, query_str);
+    let query = Query::new(&language, query_str).ok()?;
+    let mut cursor = QueryCursor::new();
+
+    let mut iter = cursor.matches(&query, root, content.as_bytes());
+    let mut nodes = Vec::new();
+    while let Some(m) = iter.next() {
+        nodes.push(m.captures[0].node);
+    }
+
+    nodes.sort_by_key(|node| {
+        let start = node.start_byte();
+        let end = node.end_byte();
+        (end - start, start)
+    });
+
+    eprintln!("NODES: {:?}", nodes);
+
+    for node in nodes {
+        let command_if_end_byte = node.end_byte();
+        let if_statement_children = get_node_children(node);
+        let mut expression_end_byte = None;
+        let mut keyword_range = None;
+        let mut statement_ranges = Vec::new();
+        for child in if_statement_children {
+            eprintln!("Child: {:?}", child.kind());
+            match child.kind() {
+                "expression" => {
+                    expression_end_byte = Some(child.end_byte());
+                },
+                "bracket" => {
+                    expression_end_byte = Some(child.end_byte());
+                }
+                "statement" => {
+                    let range = std::ops::Range {
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    };
+                    statement_ranges.push(range);
+                }
+                "keyword_old_if_refactor" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                "keyword_old_if" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                "keyword_if" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }, 
+                "keyword_while" => {
+                    keyword_range  = Some(std::ops::Range { 
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                    });
+                }
+                _ => {
+                    continue;
+                }
+            }
+        }
+        let Some(keyword_range) = keyword_range else {
+            eprintln!("Error: failed to find end byte for if statement keyword");
+            continue;
+        };
+
+        return Some(OldStatement {
+            last_expression_end_byte: expression_end_byte,
+            statement_ranges,
+            keyword_old_range: keyword_range,
+            command_end_byte: command_if_end_byte,
+        });
+    }
+
+    None
+}
+
+pub fn normalized_statement_lines(
+    content: &str,
+    statement_ranges: &[std::ops::Range<usize>],
+) -> Option<Vec<String>> {
+    let mut statements = Vec::new();
+    for range in statement_ranges {
+        let statement = get_string_at_byte_range(content, range.clone())?;
+        let trimmed = statement.trim();
+        if !trimmed.is_empty() {
+            statements.push(trimmed.to_string());
+        }
+    }
+    Some(statements)
+}
+
+pub fn line_indent_before(content: &str, byte_index: usize) -> String {
+    let line_start = content
+        .get(..byte_index)
+        .and_then(|prefix| prefix.rfind('\n').map(|index| index + 1))
+        .unwrap_or(0);
+    let line_prefix = content.get(line_start..byte_index).unwrap_or("");
+    let indent_end = line_prefix
+        .char_indices()
+        .find(|(_, ch)| !ch.is_whitespace())
+        .map(|(index, _)| index)
+        .unwrap_or(line_prefix.len());
+    line_prefix[..indent_end].to_string()
+}
+
+pub fn line_end_inclusive(content: &str, byte_index: usize) -> usize {
+    let tail = content.get(byte_index..).unwrap_or("");
+    tail.find('\n')
+        .map(|offset| byte_index + offset + 1)
+        .unwrap_or(content.len())
 }
 
 #[cfg(test)]
@@ -1632,74 +2415,5 @@ mod tests {
             .expect_err("range should fail on UTF-8 boundary check");
         assert!(err.contains("UTF-8 character boundary"));
         assert_eq!(text, "aéz");
-    }
-}
-
-/// Resolve a list of `UnresolvedCallSite`s into concrete `MethodCallSite`s.
-///
-/// Uses `classes_map` to map callee class names to `ClassId`, then uses `idx.effective_public_methods`
-/// to resolve the callee method to a `PublicMethodRef` (if known and public).
-///
-/// Any call that cannot be resolved remains with `callee_symbol = None`. The returned call sites
-/// retain the original `call_range` and `arg_ranges` for later navigation/highlighting.
-pub fn build_method_calls_from_unresolved(
-    classes_map: HashMap<String, ClassId>,
-    idx: OverrideIndex,
-    unresolved_call_site: Vec<UnresolvedCallSite>,
-    method_name: String,
-) -> Vec<MethodCallSite> {
-    start_of_function("COMMON (no struct)", "build_method_calls_from_unresolved");
-    let new_sites: Vec<MethodCallSite> = unresolved_call_site
-        .into_iter()
-        .map(|call| {
-            let callee_symbol = classes_map
-                .get(&call.callee_class)
-                .copied()
-                .and_then(|callee_class_id| idx.effective_public_methods.get(&callee_class_id))
-                .and_then(|tbl| tbl.get(&call.callee_method).copied());
-
-            MethodCallSite {
-                caller_method: method_name.clone(),
-                callee_class: call.callee_class,
-                callee_method: call.callee_method,
-                callee_symbol,
-                call_range: call.call_range,
-                arg_ranges: call.arg_ranges,
-            }
-        })
-        .collect();
-    successful_exit("COMMON (no struct)", "build_method_calls_from_unresolved");
-    new_sites
-}
-
-pub fn collect_error_nodes<'tree>(root: Node<'tree>) -> Vec<Node<'tree>> {
-    let mut out = Vec::new();
-    let mut cursor = root.walk();
-    visit_errors(root, &mut cursor, &mut out);
-    out
-}
-
-fn visit_errors<'tree>(
-    node: Node<'tree>,
-    cursor: &mut TreeCursor<'tree>,
-    out: &mut Vec<Node<'tree>>,
-) {
-    if !node.has_error() && !node.is_error() && !node.is_missing() {
-        return;
-    }
-
-    if node.is_error() || node.is_missing() {
-        out.push(node);
-    }
-
-    if cursor.goto_first_child() {
-        loop {
-            let child = cursor.node();
-            visit_errors(child, cursor, out);
-            if !cursor.goto_next_sibling() {
-                break;
-            }
-        }
-        cursor.goto_parent();
     }
 }

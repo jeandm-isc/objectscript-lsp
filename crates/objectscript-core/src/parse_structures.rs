@@ -341,6 +341,18 @@ pub struct OldDottedDoMatch {
     pub enclosing_member_name: String,
 }
 
+pub struct OldStatement {
+    pub last_expression_end_byte: Option<usize>,
+    pub statement_ranges: Vec<std::ops::Range<usize>>,
+    pub keyword_old_range: std::ops::Range<usize>,
+    pub command_end_byte: usize,
+}
+
+pub struct IfAndElse {
+    pub if_statement: OldStatement,
+    pub else_statement: OldStatement
+}
+
 #[derive(Clone, Debug)]
 pub struct GeneratedRoutineBlock {
     pub name: String,
@@ -353,4 +365,20 @@ pub struct RefactorStep {
     pub replace_range: std::ops::Range<usize>,
     pub replacement: String,
     pub generated_block: GeneratedRoutineBlock,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RefactorLevel {
+    All,
+    DoCommands,
+    Conditionals,
+    ForCommands,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatementType {
+    For, 
+    If,
+    Conditionals,
+    Else,
 }

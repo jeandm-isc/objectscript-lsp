@@ -1,6 +1,6 @@
 use objectscript_core::common::{
     generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
-    get_routine_name_from_root, start_of_function, successful_exit,
+    get_routine_name_from_root,
 };
 use objectscript_core::dependency_tracker::ClassDependencyTracker;
 use objectscript_core::parse_structures::FileType;
@@ -146,18 +146,14 @@ impl Backend {
 
     /// Register a workspace (project) and its initial `ProjectState` by workspace URI.
     pub(crate) fn add_project(&self, uri: Url, state: ProjectState) {
-        // start_of_function("Backend", "add_project");
         self.projects.write().insert(uri, Arc::new(state));
-        // successful_exit("Backend", "add_project");
     }
 
     /// Fetch a project by its workspace URI.
     ///
     /// Returns a cloned `Arc` to the project state, or `None` if the workspace is not registered.
     pub fn get_project(&self, uri: &Url) -> Option<Arc<ProjectState>> {
-        // start_of_function("Backend", "get_project");
         let result = self.projects.read().get(uri).cloned();
-        // successful_exit("Backend", "get_project");
         result
     }
 
@@ -166,7 +162,6 @@ impl Backend {
     /// Converts the document URI to a file path and selects the registered workspace whose path is
     /// the longest prefix of that document path (i.e., the deepest matching workspace).
     fn find_parent_workspace(&self, uri: Url) -> Option<Url> {
-        // start_of_function("Backend", "find_parent_workspace");
         let doc_path: PathBuf = uri.to_file_path().ok()?;
 
         // find longest prefix
@@ -184,7 +179,6 @@ impl Backend {
             })
             .max_by_key(|(depth, _)| *depth)
             .map(|(_, ws_uri)| ws_uri);
-        // successful_exit("Backend", "find_parent_workspace");
         parent
     }
 
@@ -192,10 +186,8 @@ impl Backend {
     ///
     /// This first finds the containing workspace (if any), then returns that project's state.
     pub(crate) fn get_project_from_document_url(&self, uri: &Url) -> Option<Arc<ProjectState>> {
-        // start_of_function("Backend", "get_project_from_document_url");
         let project_url = self.find_parent_workspace(uri.clone())?;
         let result = self.get_project(&project_url);
-        // successful_exit("Backend", "get_project_from_document_url");
         result
     }
 
@@ -203,12 +195,10 @@ impl Backend {
     ///
     /// If no workspace contains `uri`, this is a no-op.
     pub fn handle_did_open(&self, uri: Url, text: String, file_type: FileType, version: i32) {
-        // start_of_function("Backend", "handle_did_open");
         let Some(project) = self.get_project_from_document_url(&uri) else {
             return;
         };
         project.handle_document_opened(uri, text, file_type, version);
-        // successful_exit("Backend", "handle_did_open");
     }
 
     /// Index all `.cls` and `.inc` files under the workspace root containing `uri`.
@@ -217,7 +207,6 @@ impl Backend {
     /// parsed with the appropriate Tree-sitter grammar, and inserted into the project's document
     /// store if absent. After the scan, inheritance and variable information is built once.
     pub(crate) async fn index_workspace(&self, uri: &Url) {
-        start_of_function("Backend", "index_workspace");
         let Some(project) = self.get_project_from_document_url(&uri) else {
             eprintln!(
                 "Failed to get project from document with url: {:?}",
@@ -386,6 +375,5 @@ impl Backend {
             eprintln!("index_workspace_scope spawn_blocking failed: {join_err:?}");
             generic_exit_statements("Backend", "index_workspace");
         }
-        successful_exit("Backend", "index_workspace");
     }
 }

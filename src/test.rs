@@ -1,8 +1,12 @@
 #[cfg(test)]
 mod tests {
     use crate::backend_testing::BackendTester;
-    use objectscript_core::common::{handle_method_keywords, pretty_print_tree};
-    use objectscript_core::parse_structures::{CodeMode, FileType, Language};
+    use crate::common::diagnostic_message;
+    use objectscript_core::common::{
+        collect_error_nodes, get_node_children, handle_method_keywords, pretty_print_tree,
+        refactor_conditionals,
+    };
+    use objectscript_core::parse_structures::{CodeMode, FileType, Language, RefactorLevel};
     use objectscript_core::routine::refactor_old_dotted_do_commands;
     use objectscript_core::workspace::ProjectState;
     use std::collections::HashSet;
@@ -619,7 +623,7 @@ heyyy() methodimpl {
         let project_state = backend.get_project(&uri).expect("missing project state");
         let project_data = project_state.data.read();
         let refactored = project_data
-            .refactor()
+            .refactor(RefactorLevel::DoCommands)
             .into_iter()
             .find_map(|(content, url)| (url == test_mac_url).then_some(content))
             .expect("missing planned refactor for test.mac");
@@ -684,6 +688,28 @@ after
 "#;
 
         let actual = refactor_old_dotted_do_commands(input);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn refactors_old_if_into_braced_block() {
+        let input = r#"ROUTINE test
+
+check()
+ i x = 2 set y = 5 set z = 6
+ quit
+"#;
+        let expected = r#"ROUTINE test
+
+check()
+ i x = 2 {
+  set y = 5
+  set z = 6
+ }
+ quit
+"#;
+
+        let actual = refactor_conditionals(input, FileType::Routine);
         assert_eq!(actual, expected);
     }
 

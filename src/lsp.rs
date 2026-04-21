@@ -1,12 +1,13 @@
+use crate::common::diagnostic_message;
 use crate::server::BackendWrapper;
 use objectscript_core::common::collect_error_nodes;
 use objectscript_core::common::{
     advance_point, generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
     get_string_at_byte_range, method_name_from_identifier_node, point_to_byte, position_to_point,
-    start_of_function, successful_exit, ts_range_to_lsp_range,
+    ts_range_to_lsp_range,
 };
 use objectscript_core::config::Config;
-use objectscript_core::parse_structures::FileType;
+use objectscript_core::parse_structures::{FileType, RefactorLevel};
 use objectscript_core::workspace::ProjectState;
 use parking_lot::RwLock;
 use serde_json;
@@ -33,11 +34,18 @@ use tower_lsp::lsp_types::{
 };
 use tower_lsp::LanguageServer;
 use tree_sitter::{InputEdit, Tree};
-use crate::common::{diagnostic_message};
 
 static ENABLE_SNIPPETS: AtomicBool = AtomicBool::new(false);
 static CLIENT_CAPABILITIES: RwLock<Option<TextDocumentClientCapabilities>> = RwLock::new(None);
-const REFACTOR_WORKSPACE_COMMAND: &str = "objectscript.refactorWorkspaceDottedDo";
+const REFACTOR_DOCUMENT_COMMAND: &str = "objectscript.refactorDocument";
+const REFACTOR_WORKSPACE_COMMAND: &str = "objectscript.refactorWorkspace";
+const LEGACY_REFACTOR_WORKSPACE_DO_COMMAND: &str = "objectscript.refactorWorkspaceDottedDo";
+const USER_SELECTABLE_REFACTOR_LEVELS: [RefactorLevel; 4] = [
+    RefactorLevel::DoCommands,
+    RefactorLevel::Conditionals,
+    RefactorLevel::ForCommands,
+    RefactorLevel::All,
+];
 
 fn empty_diagnostic_report() -> DocumentDiagnosticReportResult {
     DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
@@ -100,26 +108,85 @@ fn full_document_range(text: &str) -> Range {
     }
 }
 
+fn refactor_title(refactor_level: RefactorLevel, scope: &str) -> String {
+    let target = match refactor_level {
+        RefactorLevel::All => "all code",
+        RefactorLevel::DoCommands => "DO commands",
+        RefactorLevel::Conditionals => "conditionals",
+        RefactorLevel::ForCommands => "FOR statements",
+    };
+    format!("Refactor {target} {scope}")
+}
+
+fn workspace_refactor_noun(refactor_level: RefactorLevel) -> &'static str {
+    match refactor_level {
+        RefactorLevel::All => "code",
+        RefactorLevel::DoCommands => "DO commands",
+        RefactorLevel::Conditionals => "conditionals",
+        RefactorLevel::ForCommands => "FOR statements",
+    }
+}
+
+fn selectable_document_refactor_levels(file_type: FileType) -> &'static [RefactorLevel] {
+    const ROUTINE_LEVELS: [RefactorLevel; 4] = [
+        RefactorLevel::DoCommands,
+        RefactorLevel::Conditionals,
+        RefactorLevel::ForCommands,
+        RefactorLevel::All,
+    ];
+    const CLASS_LEVELS: [RefactorLevel; 3] = [
+        RefactorLevel::Conditionals,
+        RefactorLevel::ForCommands,
+        RefactorLevel::All,
+    ];
+
+    match file_type {
+        FileType::Routine => &ROUTINE_LEVELS,
+        FileType::Cls => &CLASS_LEVELS,
+    }
+}
+
+fn build_refactor_command(
+    command: &str,
+    uri: &tower_lsp::lsp_types::Url,
+    refactor_level: RefactorLevel,
+    scope: &str,
+) -> Command {
+    Command {
+        title: refactor_title(refactor_level, scope),
+        command: command.to_string(),
+        arguments: Some(vec![
+            Value::String(uri.to_string()),
+            command_refactor_level_value(refactor_level),
+        ]),
+    }
+}
+
 fn build_document_refactor_edit(
     project: &ProjectState,
     uri: &tower_lsp::lsp_types::Url,
-    content: &str,
+    refactor_level: RefactorLevel,
 ) -> Option<WorkspaceEdit> {
-    let updated_content = project.refactor_document(uri)?;
+    let (_, content, _, _) = project.get_document_info(uri)?;
+    let updated_content = project.refactor_document(uri, refactor_level)?;
     let mut changes = HashMap::new();
     changes.insert(
         uri.clone(),
-        vec![TextEdit::new(full_document_range(content), updated_content)],
+        vec![TextEdit::new(
+            full_document_range(content.as_str()),
+            updated_content,
+        )],
     );
     Some(WorkspaceEdit::new(changes))
 }
 
 fn collect_workspace_refactor_changes(
     project: &ProjectState,
+    refactor_level: RefactorLevel,
 ) -> HashMap<tower_lsp::lsp_types::Url, Vec<TextEdit>> {
     let mut changes = HashMap::new();
 
-    for (updated_content, url) in project.refactor() {
+    for (updated_content, url) in project.refactor(refactor_level) {
         let Some((_, content, _, _)) = project.get_document_info(&url) else {
             continue;
         };
@@ -142,6 +209,31 @@ fn command_uri_argument(arguments: &[Value]) -> Option<tower_lsp::lsp_types::Url
     tower_lsp::lsp_types::Url::parse(uri.as_str()).ok()
 }
 
+fn command_refactor_level_argument(command: &str, arguments: &[Value]) -> Option<RefactorLevel> {
+    if command == LEGACY_REFACTOR_WORKSPACE_DO_COMMAND {
+        return Some(RefactorLevel::DoCommands);
+    }
+
+    let level = arguments.get(1)?.as_str()?;
+    match level {
+        "all" => Some(RefactorLevel::All),
+        "do" => Some(RefactorLevel::DoCommands),
+        "conditionals" | "if" | "if/else" => Some(RefactorLevel::Conditionals),
+        "for" => Some(RefactorLevel::ForCommands),
+        _ => None,
+    }
+}
+
+fn command_refactor_level_value(refactor_level: RefactorLevel) -> Value {
+    let value = match refactor_level {
+        RefactorLevel::All => "all",
+        RefactorLevel::DoCommands => "do",
+        RefactorLevel::Conditionals => "conditionals",
+        RefactorLevel::ForCommands => "for",
+    };
+    Value::String(value.to_string())
+}
+
 fn build_caps(cfg: &Config) -> ServerCapabilities {
     ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(
@@ -162,7 +254,11 @@ fn build_caps(cfg: &Config) -> ServerCapabilities {
             work_done_progress_options: Default::default(),
         })),
         execute_command_provider: Some(ExecuteCommandOptions {
-            commands: vec![REFACTOR_WORKSPACE_COMMAND.to_string()],
+            commands: vec![
+                REFACTOR_DOCUMENT_COMMAND.to_string(),
+                REFACTOR_WORKSPACE_COMMAND.to_string(),
+                LEGACY_REFACTOR_WORKSPACE_DO_COMMAND.to_string(),
+            ],
             work_done_progress_options: Default::default(),
         }),
         experimental: Some(serde_json::json!({
@@ -192,7 +288,6 @@ pub fn are_snippets_enabled() -> bool {
 #[tower_lsp::async_trait]
 impl LanguageServer for BackendWrapper {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
-        start_of_function("LSP", "initialize");
         // negotiate w/ client to set config for formatting, lint, snippets
         let negotiations: Config = params
             .initialization_options
@@ -228,7 +323,6 @@ impl LanguageServer for BackendWrapper {
                 self.0.add_project(folder.uri, state);
             }
         }
-        successful_exit("LSP", "initialize");
         Ok(InitializeResult {
             capabilities: build_caps(&negotiations),
             server_info: Some(ServerInfo {
@@ -240,7 +334,6 @@ impl LanguageServer for BackendWrapper {
 
     async fn initialized(&self, _: InitializedParams) {
         // register watchers for any .cls and .inc files in the workspace
-        start_of_function("LSP", "initialized");
         let globs = ["**/*.cls", "**/*.inc", "**/*.rtn", "**/*.mac", "**/*.int"];
         let watchers = globs
             .into_iter()
@@ -282,7 +375,6 @@ impl LanguageServer for BackendWrapper {
                 });
             }
         }
-        successful_exit("LSP", "initialized");
     }
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
@@ -294,52 +386,56 @@ impl LanguageServer for BackendWrapper {
         let Some(project) = self.0.get_project_from_document_url(&uri) else {
             return Ok(None);
         };
+        let Some((file_type, _, _, tree)) = project.get_document_info(&uri) else {
+            return Ok(None);
+        };
+        let document_is_parseable = !tree.root_node().has_error();
 
         let mut actions = Vec::new();
-        if file_type_from_path(uri.path()) == Some(FileType::Routine) {
-            let Some((_, content, _, tree)) = project.get_document_info(&uri) else {
-                return Ok(None);
-            };
-
-            if !tree.root_node().has_error() {
-                if let Some(edit) =
-                    build_document_refactor_edit(project.as_ref(), &uri, content.as_str())
-                {
-                    actions.push(
-                        CodeAction {
-                            title: "Refactor dotted DO statements in this document".to_string(),
-                            kind: Some(CodeActionKind::REFACTOR_REWRITE),
-                            diagnostics: None,
-                            edit: Some(edit),
-                            command: None,
-                            is_preferred: Some(true),
-                            disabled: None,
-                            data: None,
-                        }
-                        .into(),
-                    );
-                }
+        if document_is_parseable {
+            for refactor_level in selectable_document_refactor_levels(file_type) {
+                actions.push(
+                    CodeAction {
+                        title: refactor_title(*refactor_level, "in this document"),
+                        kind: Some(CodeActionKind::REFACTOR_REWRITE),
+                        diagnostics: None,
+                        edit: None,
+                        command: Some(build_refactor_command(
+                            REFACTOR_DOCUMENT_COMMAND,
+                            &uri,
+                            *refactor_level,
+                            "in this document",
+                        )),
+                        is_preferred: (*refactor_level == RefactorLevel::All).then_some(true),
+                        disabled: None,
+                        data: None,
+                    }
+                    .into(),
+                );
             }
         }
 
         if params.context.trigger_kind != Some(CodeActionTriggerKind::AUTOMATIC) {
-            actions.push(
-                CodeAction {
-                    title: "Refactor dotted DO statements in workspace".to_string(),
-                    kind: Some(CodeActionKind::REFACTOR_REWRITE),
-                    diagnostics: None,
-                    edit: None,
-                    command: Some(Command {
-                        title: "Refactor dotted DO statements in workspace".to_string(),
-                        command: REFACTOR_WORKSPACE_COMMAND.to_string(),
-                        arguments: Some(vec![Value::String(uri.to_string())]),
-                    }),
-                    is_preferred: None,
-                    disabled: None,
-                    data: None,
-                }
-                .into(),
-            );
+            for refactor_level in USER_SELECTABLE_REFACTOR_LEVELS {
+                actions.push(
+                    CodeAction {
+                        title: refactor_title(refactor_level, "in workspace"),
+                        kind: Some(CodeActionKind::REFACTOR_REWRITE),
+                        diagnostics: None,
+                        edit: None,
+                        command: Some(build_refactor_command(
+                            REFACTOR_WORKSPACE_COMMAND,
+                            &uri,
+                            refactor_level,
+                            "in workspace",
+                        )),
+                        is_preferred: None,
+                        disabled: None,
+                        data: None,
+                    }
+                    .into(),
+                );
+            }
         }
 
         if actions.is_empty() {
@@ -377,7 +473,10 @@ impl LanguageServer for BackendWrapper {
     }
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
-        if params.command != REFACTOR_WORKSPACE_COMMAND {
+        if params.command != REFACTOR_DOCUMENT_COMMAND
+            && params.command != REFACTOR_WORKSPACE_COMMAND
+            && params.command != LEGACY_REFACTOR_WORKSPACE_DO_COMMAND
+        {
             return Ok(None);
         }
 
@@ -391,38 +490,90 @@ impl LanguageServer for BackendWrapper {
                 .await;
             return Ok(None);
         };
+        let Some(refactor_level) =
+            command_refactor_level_argument(params.command.as_str(), params.arguments.as_slice())
+        else {
+            self.0
+                .client
+                .log_message(
+                    MessageType::ERROR,
+                    "Workspace refactor command is missing a valid refactor level argument.",
+                )
+                .await;
+            return Ok(None);
+        };
         let Some(project) = self.0.get_project_from_document_url(&uri) else {
             return Ok(None);
         };
 
-        let changes = collect_workspace_refactor_changes(project.as_ref());
-        if changes.is_empty() {
-            self.0
-                .client
-                .log_message(
-                    MessageType::INFO,
-                    "No dotted DO statements were found to refactor in this workspace.",
-                )
-                .await;
-            return Ok(None);
-        }
+        if params.command == REFACTOR_DOCUMENT_COMMAND {
+            let Some(edit) = build_document_refactor_edit(project.as_ref(), &uri, refactor_level)
+            else {
+                self.0
+                    .client
+                    .log_message(
+                        MessageType::INFO,
+                        format!(
+                            "No {} were found to refactor in this document.",
+                            workspace_refactor_noun(refactor_level)
+                        ),
+                    )
+                    .await;
+                return Ok(None);
+            };
 
-        let response = self
-            .0
-            .client
-            .apply_edit(WorkspaceEdit::new(changes))
-            .await?;
-        if !response.applied {
-            let reason = response
-                .failure_reason
-                .unwrap_or_else(|| "Unknown failure".to_string());
-            self.0
+            let response = self.0.client.apply_edit(edit).await?;
+            if !response.applied {
+                let reason = response
+                    .failure_reason
+                    .unwrap_or_else(|| "Unknown failure".to_string());
+                self.0
+                    .client
+                    .log_message(
+                        MessageType::WARNING,
+                        format!(
+                            "Document {} refactor was not applied: {reason}",
+                            workspace_refactor_noun(refactor_level)
+                        ),
+                    )
+                    .await;
+            }
+        } else {
+            let changes = collect_workspace_refactor_changes(project.as_ref(), refactor_level);
+            if changes.is_empty() {
+                self.0
+                    .client
+                    .log_message(
+                        MessageType::INFO,
+                        format!(
+                            "No {} were found to refactor in this workspace.",
+                            workspace_refactor_noun(refactor_level)
+                        ),
+                    )
+                    .await;
+                return Ok(None);
+            }
+
+            let response = self
+                .0
                 .client
-                .log_message(
-                    MessageType::WARNING,
-                    format!("Workspace dotted DO refactor was not applied: {reason}"),
-                )
-                .await;
+                .apply_edit(WorkspaceEdit::new(changes))
+                .await?;
+            if !response.applied {
+                let reason = response
+                    .failure_reason
+                    .unwrap_or_else(|| "Unknown failure".to_string());
+                self.0
+                    .client
+                    .log_message(
+                        MessageType::WARNING,
+                        format!(
+                            "Workspace {} refactor was not applied: {reason}",
+                            workspace_refactor_noun(refactor_level)
+                        ),
+                    )
+                    .await;
+            }
         }
 
         Ok(None)
@@ -461,12 +612,14 @@ impl LanguageServer for BackendWrapper {
         };
         let content = content.as_str();
         let error_nodes = collect_error_nodes(tree.root_node());
-        
+
         for node in error_nodes {
             let lsp_range = ts_range_to_lsp_range(content, node.range());
-            let error_text = get_string_at_byte_range(content, node.byte_range()).unwrap_or(String::new());
-            let message = diagnostic_message(node, error_text.as_str()).unwrap_or(format!("Syntax Error: Unexpected {}", error_text));
-            
+            let error_text =
+                get_string_at_byte_range(content, node.byte_range()).unwrap_or(String::new());
+            let message = diagnostic_message(node, error_text.as_str())
+                .unwrap_or(format!("Syntax Error: Unexpected {}", error_text));
+
             diagnostics.push(Diagnostic {
                 range: lsp_range,
                 severity: Some(DiagnosticSeverity::ERROR),
@@ -495,7 +648,6 @@ impl LanguageServer for BackendWrapper {
         &self,
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
-        start_of_function("LSP", "goto_definition");
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
 
@@ -590,13 +742,10 @@ impl LanguageServer for BackendWrapper {
 
             return if locations.is_empty() {
                 eprintln!("Error: Symbol is not defined in this workspace.");
-                successful_exit("LSP", "goto_definition");
                 Ok(None)
             } else if locations.len() == 1 {
-                successful_exit("LSP", "goto_definition");
                 Ok(Some(GotoDefinitionResponse::Scalar(locations[0].clone())))
             } else {
-                successful_exit("LSP", "goto_definition");
                 Ok(Some(GotoDefinitionResponse::Array(locations)))
             };
         }
@@ -608,7 +757,6 @@ impl LanguageServer for BackendWrapper {
                 format!("goto_definition not yet implemented for: {:?}", node.kind()),
             )
             .await;
-        successful_exit("LSP", "goto_definition");
         Ok(None)
     }
 
@@ -616,7 +764,6 @@ impl LanguageServer for BackendWrapper {
         &self,
         params: GotoImplementationParams,
     ) -> Result<Option<GotoImplementationResponse>> {
-        start_of_function("LSP", "goto_implementation");
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
         let mut locations = Vec::new();
@@ -773,7 +920,6 @@ impl LanguageServer for BackendWrapper {
             return Ok(None);
         }
         if locations.len() == 1 {
-            successful_exit("LSP", "goto_implementation");
             Ok(Some(GotoImplementationResponse::Scalar(
                 locations[0].clone(),
             )))
@@ -785,10 +931,8 @@ impl LanguageServer for BackendWrapper {
                     "No method implementations were found for the given symbol.",
                 )
                 .await;
-            successful_exit("LSP", "goto_implementation");
             Ok(None)
         } else {
-            successful_exit("LSP", "goto_implementation");
             Ok(Some(GotoImplementationResponse::Array(locations)))
         }
     }
@@ -799,7 +943,6 @@ impl LanguageServer for BackendWrapper {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        start_of_function("LSP", "did_open");
         let uri = params.text_document.uri;
         let path = uri.path();
         if !path.ends_with(".cls")
@@ -821,8 +964,6 @@ impl LanguageServer for BackendWrapper {
             file_type,
             params.text_document.version,
         );
-
-        successful_exit("LSP", "did_open");
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -1024,10 +1165,7 @@ impl LanguageServer for BackendWrapper {
         if new_tree.root_node().has_error() {
             self.0
                 .client
-                .log_message(
-                    MessageType::ERROR,
-                    format!("New Tree has Errors: {:?}", new_tree.root_node().to_sexp()),
-                )
+                .log_message(MessageType::ERROR, format!("New Tree has Errors"))
                 .await;
         } else {
             project.update_document(uri, new_tree, file_type, new_version, old_text.as_str());
@@ -1068,7 +1206,108 @@ mod tests {
         let uri = Url::parse("file:///tmp/example.mac").unwrap();
         let content = "ROUTINE test\n\nmain\n quit\n";
         state.handle_document_opened(uri.clone(), content.to_string(), FileType::Routine, 1);
-        assert!(build_document_refactor_edit(&state, &uri, content).is_none());
+        assert!(build_document_refactor_edit(&state, &uri, RefactorLevel::DoCommands).is_none());
+    }
+
+    #[test]
+    fn build_refactor_command_uses_conditionals_label_and_argument() {
+        let uri = Url::parse("file:///tmp/example.mac").unwrap();
+        let command = build_refactor_command(
+            REFACTOR_DOCUMENT_COMMAND,
+            &uri,
+            RefactorLevel::Conditionals,
+            "in this document",
+        );
+
+        assert_eq!(command.command, REFACTOR_DOCUMENT_COMMAND);
+        assert_eq!(command.title, "Refactor conditionals in this document");
+        assert_eq!(
+            command.arguments,
+            Some(vec![
+                Value::String(uri.to_string()),
+                Value::String("conditionals".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn command_refactor_level_argument_supports_new_and_legacy_commands() {
+        let uri = Value::String("file:///tmp/example.mac".to_string());
+
+        assert_eq!(
+            command_refactor_level_argument(
+                REFACTOR_WORKSPACE_COMMAND,
+                &[uri.clone(), Value::String("all".to_string())]
+            ),
+            Some(RefactorLevel::All)
+        );
+        assert_eq!(
+            command_refactor_level_argument(
+                REFACTOR_WORKSPACE_COMMAND,
+                &[uri.clone(), Value::String("conditionals".to_string())]
+            ),
+            Some(RefactorLevel::Conditionals)
+        );
+        assert_eq!(
+            command_refactor_level_argument(
+                REFACTOR_WORKSPACE_COMMAND,
+                &[uri.clone(), Value::String("if/else".to_string())]
+            ),
+            Some(RefactorLevel::Conditionals)
+        );
+        assert_eq!(
+            command_refactor_level_argument(
+                REFACTOR_WORKSPACE_COMMAND,
+                &[uri.clone(), Value::String("for".to_string())]
+            ),
+            Some(RefactorLevel::ForCommands)
+        );
+        assert_eq!(
+            command_refactor_level_argument(LEGACY_REFACTOR_WORKSPACE_DO_COMMAND, &[uri]),
+            Some(RefactorLevel::DoCommands)
+        );
+    }
+
+    #[test]
+    fn build_refactor_command_keeps_do_refactor_selectable_for_class_documents() {
+        let uri = Url::parse("file:///tmp/example.cls").unwrap();
+        let command = build_refactor_command(
+            REFACTOR_DOCUMENT_COMMAND,
+            &uri,
+            RefactorLevel::DoCommands,
+            "in this document",
+        );
+
+        assert_eq!(command.command, REFACTOR_DOCUMENT_COMMAND);
+        assert_eq!(command.title, "Refactor DO commands in this document");
+        assert_eq!(
+            command.arguments,
+            Some(vec![
+                Value::String(uri.to_string()),
+                Value::String("do".to_string()),
+            ])
+        );
+    }
+
+    #[test]
+    fn selectable_document_refactor_levels_skip_do_commands_for_class_files() {
+        assert_eq!(
+            selectable_document_refactor_levels(FileType::Cls),
+            &[
+                RefactorLevel::Conditionals,
+                RefactorLevel::ForCommands,
+                RefactorLevel::All,
+            ]
+        );
+        assert_eq!(
+            selectable_document_refactor_levels(FileType::Routine),
+            &[
+                RefactorLevel::DoCommands,
+                RefactorLevel::Conditionals,
+                RefactorLevel::ForCommands,
+                RefactorLevel::All,
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1081,7 +1320,24 @@ mod tests {
 
         let (backend, uri) = setup_backend_and_workspace(project_root).await;
         let project = backend.get_project(&uri).expect("missing project state");
-        let changes = collect_workspace_refactor_changes(project.as_ref());
+        let changes =
+            collect_workspace_refactor_changes(project.as_ref(), RefactorLevel::DoCommands);
+
+        assert!(changes.contains_key(&test_mac_url));
+    }
+
+    #[tokio::test]
+    async fn collect_workspace_refactor_changes_finds_conditional_edits() {
+        let project_root = env::current_dir()
+            .unwrap()
+            .join("objectscript-tests")
+            .join("routines");
+        let test_mac_url = Url::from_file_path(project_root.join("test.mac")).unwrap();
+
+        let (backend, uri) = setup_backend_and_workspace(project_root).await;
+        let project = backend.get_project(&uri).expect("missing project state");
+        let changes =
+            collect_workspace_refactor_changes(project.as_ref(), RefactorLevel::Conditionals);
 
         assert!(changes.contains_key(&test_mac_url));
     }

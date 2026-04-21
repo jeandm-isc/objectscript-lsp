@@ -1,4 +1,4 @@
-use crate::common::{generic_exit_statements, start_of_function, successful_exit};
+use crate::common::generic_exit_statements;
 use crate::parse_structures::{
     ClassProperty, Method, Oref, PrivateMethodId, PrivateOrefId, PrivateProcedureId,
     PrivateSubroutineId, PrivateVarId, Procedure, Subroutine, Variable,
@@ -47,14 +47,12 @@ impl LocalSemanticModel {
     ///
     /// The returned id is the index of the variable in the internal `variables` vector.
     pub fn new_variable(&mut self, variable: Variable) -> PrivateVarId {
-        start_of_function("LocalSemanticModel", "new_variable");
         let id = PrivateVarId(self.variables.len());
         eprintln!(
             "Info: Adding variable {:?} to local semantic model",
             variable.name.as_str()
         );
         self.variables.push(variable);
-        successful_exit("LocalSemanticModel", "new_variable");
         id
     }
 
@@ -62,14 +60,12 @@ impl LocalSemanticModel {
     ///
     /// The returned id is the index of the oref in the internal `orefs` vector.
     pub fn new_oref(&mut self, oref: Oref) -> PrivateOrefId {
-        start_of_function("LocalSemanticModel", "new_oref");
         let id = PrivateOrefId(self.orefs.len());
         eprintln!(
             "Info: Adding oref {:?} to local semantic model",
             oref.name.as_str()
         );
         self.orefs.push(oref);
-        successful_exit("LocalSemanticModel", "new_oref");
         id
     }
 
@@ -77,30 +73,24 @@ impl LocalSemanticModel {
     ///
     /// The returned id is the index of the method in the internal `methods` vector.
     pub fn new_method(&mut self, method: Method) -> PrivateMethodId {
-        start_of_function("LocalSemanticModel", "new_method");
         let id = PrivateMethodId(self.methods.len());
         eprintln!(
             "Info: Adding Method {:?} to local semantic model",
             method.name.as_str()
         );
         self.methods.push(method);
-        successful_exit("LocalSemanticModel", "new_method");
         id
     }
 
     pub fn new_procedure(&mut self, procedure: Procedure) -> PrivateProcedureId {
-        start_of_function("LocalSemanticModel", "new_procedure");
         let id = PrivateProcedureId(self.procedures.len());
         self.procedures.push(procedure);
-        successful_exit("LocalSemanticModel", "new_procedure");
         id
     }
 
     pub fn new_subroutine(&mut self, subroutine: Subroutine) -> PrivateSubroutineId {
-        start_of_function("LocalSemanticModel", "new_subroutine");
         let id = PrivateSubroutineId(self.subroutines.len());
         self.subroutines.push(subroutine);
-        successful_exit("LocalSemanticModel", "new_subroutine");
         id
     }
 
@@ -108,7 +98,6 @@ impl LocalSemanticModel {
     ///
     /// Logs a warning and returns `None` if the index is out of bounds.
     pub fn get_method(&self, private_method_id: usize) -> Option<&Method> {
-        start_of_function("LocalSemanticModel", "get_method");
         let result = self.methods.get(private_method_id);
         match result {
             None => {
@@ -116,10 +105,7 @@ impl LocalSemanticModel {
                 generic_exit_statements("LocalSemanticModel", "get_method");
                 result
             }
-            Some(_) => {
-                successful_exit("LocalSemanticModel", "get_method");
-                result
-            }
+            Some(_) => result,
         }
     }
 
@@ -127,60 +113,46 @@ impl LocalSemanticModel {
     ///
     /// Logs a warning and returns `None` if the index is out of bounds.
     pub fn get_method_mut(&mut self, index: usize) -> Option<&mut Method> {
-        start_of_function("LocalSemanticModel", "get_method_mut");
         if index > self.methods.len() {
             eprintln!("Warning: Failed to get method from local semantic model: Index {:?} out of bounds for methods vector of len: {sep} {:?} {sep}", index, self.methods.len(), sep= "\n");
             generic_exit_statements("LocalSemanticModel", "get_method_mut");
         }
-        successful_exit("LocalSemanticModel", "get_method_mut");
         self.methods.get_mut(index)
     }
 
     pub fn get_procedure(&self, index: usize) -> Option<&Procedure> {
-        start_of_function("LocalSemanticModel", "get_procedure");
         let result = self.procedures.get(index);
         match result {
             None => {
                 generic_exit_statements("LocalSemanticModel", "get_procedure");
                 result
             }
-            Some(_) => {
-                successful_exit("LocalSemanticModel", "get_procedure");
-                result
-            }
+            Some(_) => result,
         }
     }
 
     pub fn get_procedure_mut(&mut self, index: usize) -> Option<&mut Procedure> {
-        start_of_function("LocalSemanticModel", "get_procedure_mut");
         if index > self.procedures.len() {
             generic_exit_statements("LocalSemanticModel", "get_procedure_mut");
         }
-        successful_exit("LocalSemanticModel", "get_procedure_mut");
         self.procedures.get_mut(index)
     }
 
     pub fn get_subroutine(&self, index: usize) -> Option<&Subroutine> {
-        start_of_function("LocalSemanticModel", "get_subroutine");
         let result = self.subroutines.get(index);
         match result {
             None => {
                 generic_exit_statements("LocalSemanticModel", "get_subroutine");
                 result
             }
-            Some(_) => {
-                successful_exit("LocalSemanticModel", "get_subroutine");
-                result
-            }
+            Some(_) => result,
         }
     }
 
     pub fn get_subroutine_mut(&mut self, index: usize) -> Option<&mut Subroutine> {
-        start_of_function("LocalSemanticModel", "get_subroutine_mut");
         if index > self.subroutines.len() {
             generic_exit_statements("LocalSemanticModel", "get_subroutine_mut");
         }
-        successful_exit("LocalSemanticModel", "get_subroutine_mut");
         self.subroutines.get_mut(index)
     }
 }

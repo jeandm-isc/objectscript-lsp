@@ -86,7 +86,8 @@ cargo test
 ```
 
 Current grammar baseline:
-- `tree-sitter-objectscript = 1.7.11`
+- `tree-sitter-objectscript = 1.7.12`
+- - `tree-sitter-objectscript-routine = 1.7.12`
 
 ## Roadmap
 

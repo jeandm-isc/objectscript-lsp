@@ -1,6 +1,6 @@
 use crate::common::{
     generic_exit_statements, generic_skipping_statements, get_node_children,
-    get_string_at_byte_range, start_of_function, successful_exit,
+    get_string_at_byte_range,
 };
 use crate::parse_structures::{Procedure, Variable};
 use crate::variable::build_variable_from_set_argument_rhs;
@@ -70,7 +70,6 @@ fn get_procedure_name(node: Node, content: &str) -> Option<String> {
 }
 
 pub fn initial_build_procedure(node: Node, content: &str) -> Option<(Procedure, Range)> {
-    start_of_function("Procedure", "initial_build_procedure");
     let Some(name) = get_procedure_name(node, content) else {
         generic_exit_statements("Procedure", "initial_build_procedure");
         return None;
@@ -97,7 +96,6 @@ pub fn initial_build_procedure(node: Node, content: &str) -> Option<(Procedure, 
         }
     }
 
-    successful_exit("Procedure", "initial_build_procedure");
     Some((
         Procedure::new(name, is_public, public_variables_declared),
         node.range(),
@@ -120,7 +118,6 @@ impl Procedure {
         node: Node,
         content: &str,
     ) -> Vec<(Variable, Range, Vec<String>, Vec<(String, String)>)> {
-        start_of_function("Procedure", "build_procedure_variables_and_ref");
         let mut variables = Vec::new();
         let mut newed_variables = HashSet::new();
 
@@ -232,7 +229,6 @@ impl Procedure {
             }
         }
 
-        successful_exit("Procedure", "build_procedure_variables_and_ref");
         variables
     }
 }

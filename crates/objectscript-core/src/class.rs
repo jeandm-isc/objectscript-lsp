@@ -1,6 +1,6 @@
 use crate::common::{
     generic_exit_statements, generic_skipping_statements, get_keyword, get_node_children,
-    get_string_at_byte_range, start_of_function, successful_exit,
+    get_string_at_byte_range,
 };
 use crate::method::initial_build_method;
 use crate::parse_structures::{
@@ -62,7 +62,6 @@ impl Class {
     ///
     /// Returns the parsed methods and their source ranges.
     pub fn initial_build(&mut self, node: Node, content: &str) -> Vec<(Method, Range)> {
-        start_of_function("Class", "initial_build");
         let class_children = get_node_children(node);
         let mut methods = Vec::new();
         if class_children.len() < 2 {
@@ -108,7 +107,6 @@ impl Class {
                 }
             }
         }
-        successful_exit("Class", "initial_build");
         methods
     }
 
@@ -121,7 +119,6 @@ impl Class {
         node: Node,
         content: &str,
     ) -> Option<(Method, Range)> {
-        start_of_function("Class", "handle_class_statement_method");
         let Some(statement_type) = node.named_child(0) else {
             eprintln!("Failed to get statement type from node : {:?}", node);
             generic_exit_statements("Class", "handle_class_statement_method");
@@ -137,11 +134,9 @@ impl Class {
         };
         match statement_type.kind() {
             "method" => {
-                successful_exit("Class", "handle_class_statement_method");
                 initial_build_method(statement_definition, MethodType::InstanceMethod, content)
             }
             "classmethod" => {
-                successful_exit("Class", "handle_class_statement_method");
                 initial_build_method(statement_definition, MethodType::ClassMethod, content)
             }
             _ => {
@@ -161,7 +156,6 @@ impl Class {
     /// Currently recognizes ProcedureBlock, Language (tsql/objectscript), and Inheritance (right).
     /// Unrecognized or unsupported keyword values are logged and skipped.
     fn initial_build_class_keywords(&mut self, node: Node, content: &str) {
-        start_of_function("Class", "initial_build_class_keywords");
         let class_keywords_children = get_node_children(node.clone());
         let procedure_block = get_keyword("class_keyword", "procedure");
         let language_keyword = get_keyword("class_keyword", "language");
@@ -233,14 +227,12 @@ impl Class {
                 }
             }
         }
-        successful_exit("Class", "initial_build_class_keywords");
     }
 
     /// Returns the `PublicMethodId` for `method_name`, if this class declares it as public.
     ///
     /// Logs and returns `None` if the method is not present in `public_methods`.
     pub fn get_public_method_id(&self, method_name: &str) -> Option<&PublicMethodId> {
-        start_of_function("Class", "get_public_method_id");
         let result = self.public_methods.get(method_name);
         match result {
             None => {
@@ -249,10 +241,7 @@ impl Class {
                 result
             }
 
-            Some(_) => {
-                successful_exit("Class", "get_public_method_id");
-                result
-            }
+            Some(_) => result,
         }
     }
 
@@ -260,7 +249,6 @@ impl Class {
     ///
     /// Logs and returns `None` if the method is not present in `private_methods`.
     pub fn get_private_method_id(&self, method_name: &str) -> Option<&PrivateMethodId> {
-        start_of_function("Class", "get_private_method_id");
         let result = self.private_methods.get(method_name);
         match result {
             None => {
@@ -269,10 +257,7 @@ impl Class {
                 result
             }
 
-            Some(_) => {
-                successful_exit("Class", "get_private_method_id");
-                result
-            }
+            Some(_) => result,
         }
     }
 }
