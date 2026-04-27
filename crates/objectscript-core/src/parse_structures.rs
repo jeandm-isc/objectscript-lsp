@@ -313,6 +313,7 @@ pub enum VarType {
 pub enum FileType {
     Cls,
     Routine,
+    Xml,
 }
 
 /// Unresolved method call site extracted from a method body.
@@ -350,7 +351,7 @@ pub struct OldStatement {
 
 pub struct IfAndElse {
     pub if_statement: OldStatement,
-    pub else_statement: OldStatement
+    pub else_statement: OldStatement,
 }
 
 #[derive(Clone, Debug)]
@@ -377,7 +378,7 @@ pub enum RefactorLevel {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatementType {
-    For, 
+    For,
     If,
     Conditionals,
     Else,

@@ -143,6 +143,31 @@ impl Clone for ScopeTree {
 }
 
 impl ScopeTree {
+    /// Create a minimal scope tree for documents that are tracked but not semantically analyzed.
+    pub fn new_empty_document() -> Self {
+        let root_id = ScopeId(0);
+        let root_scope = Scope::new(
+            Point { row: 0, column: 0 },
+            Point {
+                row: usize::MAX,
+                column: usize::MAX,
+            },
+            None,
+        );
+        let mut scopes = HashMap::new();
+        scopes.insert(root_id, root_scope);
+        Self {
+            scopes,
+            root: root_id,
+            next_scope_id: 1,
+            private_method_defs: HashMap::new(),
+            private_procedure_defs: HashMap::new(),
+            private_subroutine_defs: HashMap::new(),
+            class_def: None,
+            routine_def: None,
+        }
+    }
+
     /// Create a new scope tree with a single root scope spanning the entire document.
     pub fn new_for_class(class_symbol_id: ClassGlobalSymbolId) -> Self {
         let root_id = ScopeId(0);

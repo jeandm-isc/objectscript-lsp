@@ -1,11 +1,11 @@
 use crate::common::diagnostic_message;
 use crate::server::BackendWrapper;
-use objectscript_core::common::collect_error_nodes;
 use objectscript_core::common::{
     advance_point, generic_exit_statements, generic_skipping_statements, get_class_name_from_root,
     get_string_at_byte_range, method_name_from_identifier_node, point_to_byte, position_to_point,
     ts_range_to_lsp_range,
 };
+use objectscript_core::common::{collect_error_nodes, xml_objectscript_implementation_ranges};
 use objectscript_core::config::Config;
 use objectscript_core::parse_structures::{FileType, RefactorLevel};
 use objectscript_core::workspace::ProjectState;
@@ -33,7 +33,8 @@ use tower_lsp::lsp_types::{
     WatchKind, WorkspaceEdit,
 };
 use tower_lsp::LanguageServer;
-use tree_sitter::{InputEdit, Tree};
+use tree_sitter::{InputEdit, Parser, Tree};
+use tree_sitter_objectscript_playground::LANGUAGE_OBJECTSCRIPT;
 
 static ENABLE_SNIPPETS: AtomicBool = AtomicBool::new(false);
 static CLIENT_CAPABILITIES: RwLock<Option<TextDocumentClientCapabilities>> = RwLock::new(None);
@@ -77,6 +78,8 @@ fn file_type_from_path(path: &str) -> Option<FileType> {
         || path.ends_with(".int")
     {
         Some(FileType::Routine)
+    } else if path.ends_with(".xml") {
+        Some(FileType::Xml)
     } else {
         None
     }
@@ -139,10 +142,76 @@ fn selectable_document_refactor_levels(file_type: FileType) -> &'static [Refacto
         RefactorLevel::ForCommands,
         RefactorLevel::All,
     ];
+    const XML_LEVELS: [RefactorLevel; 0] = [];
 
     match file_type {
         FileType::Routine => &ROUTINE_LEVELS,
         FileType::Cls => &CLASS_LEVELS,
+        FileType::Xml => &XML_LEVELS,
+    }
+}
+
+fn push_host_syntax_diagnostics(
+    diagnostics: &mut Vec<Diagnostic>,
+    content: &str,
+    tree: &Tree,
+    file_type: FileType,
+) {
+    let error_nodes = collect_error_nodes(tree.root_node());
+
+    for node in error_nodes {
+        let lsp_range = ts_range_to_lsp_range(content, node.range());
+        let error_text =
+            get_string_at_byte_range(content, node.byte_range()).unwrap_or_else(String::new);
+        let message = if file_type == FileType::Xml {
+            format!("XML syntax error: Unexpected {}", error_text)
+        } else {
+            diagnostic_message(node, error_text.as_str())
+                .unwrap_or(format!("Syntax Error: Unexpected {}", error_text))
+        };
+
+        diagnostics.push(Diagnostic {
+            range: lsp_range,
+            severity: Some(DiagnosticSeverity::ERROR),
+            code: None,
+            code_description: None,
+            source: None,
+            message,
+            related_information: None,
+            tags: None,
+            data: None,
+        });
+    }
+}
+
+fn push_xml_injected_objectscript_diagnostics(
+    diagnostics: &mut Vec<Diagnostic>,
+    content: &str,
+    xml_tree: &Tree,
+) {
+    let ranges = xml_objectscript_implementation_ranges(xml_tree.root_node(), content);
+
+    for range in ranges {
+        let Some(text) = get_string_at_byte_range(content, range.start_byte..range.end_byte) else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+
+        let mut parser = Parser::new();
+        if parser.set_language(&LANGUAGE_OBJECTSCRIPT.into()).is_err() {
+            continue;
+        }
+        if parser.set_included_ranges(&[range]).is_err() {
+            continue;
+        }
+
+        let Some(tree) = parser.parse(content, None) else {
+            continue;
+        };
+
+        push_host_syntax_diagnostics(diagnostics, content, &tree, FileType::Routine);
     }
 }
 
@@ -334,7 +403,9 @@ impl LanguageServer for BackendWrapper {
 
     async fn initialized(&self, _: InitializedParams) {
         // register watchers for any .cls and .inc files in the workspace
-        let globs = ["**/*.cls", "**/*.inc", "**/*.rtn", "**/*.mac", "**/*.int"];
+        let globs = [
+            "**/*.cls", "**/*.inc", "**/*.rtn", "**/*.mac", "**/*.int", "**/*.xml",
+        ];
         let watchers = globs
             .into_iter()
             .map(|g| FileSystemWatcher {
@@ -393,7 +464,7 @@ impl LanguageServer for BackendWrapper {
 
         let mut actions = Vec::new();
         if document_is_parseable {
-            for refactor_level in selectable_document_refactor_levels(file_type) {
+            for refactor_level in selectable_document_refactor_levels(file_type.clone()) {
                 actions.push(
                     CodeAction {
                         title: refactor_title(*refactor_level, "in this document"),
@@ -415,7 +486,9 @@ impl LanguageServer for BackendWrapper {
             }
         }
 
-        if params.context.trigger_kind != Some(CodeActionTriggerKind::AUTOMATIC) {
+        if file_type != FileType::Xml
+            && params.context.trigger_kind != Some(CodeActionTriggerKind::AUTOMATIC)
+        {
             for refactor_level in USER_SELECTABLE_REFACTOR_LEVELS {
                 actions.push(
                     CodeAction {
@@ -593,14 +666,14 @@ impl LanguageServer for BackendWrapper {
             generic_exit_statements("LSP", "diagnostic");
             return Ok(empty_diagnostic_report());
         };
-        let doc_snapshot: Option<(String, Tree)> = {
+        let doc_snapshot: Option<(FileType, String, Tree)> = {
             let data = project.data.read();
             data.documents
                 .get(&uri)
-                .map(|d| (d.content.clone(), d.tree.clone()))
+                .map(|d| (d.file_type.clone(), d.content.clone(), d.tree.clone()))
         };
 
-        let (content, tree) = match doc_snapshot {
+        let (file_type, content, tree) = match doc_snapshot {
             Some(v) => v,
             None => {
                 self.0
@@ -611,26 +684,22 @@ impl LanguageServer for BackendWrapper {
             }
         };
         let content = content.as_str();
-        let error_nodes = collect_error_nodes(tree.root_node());
-
-        for node in error_nodes {
-            let lsp_range = ts_range_to_lsp_range(content, node.range());
-            let error_text =
-                get_string_at_byte_range(content, node.byte_range()).unwrap_or(String::new());
-            let message = diagnostic_message(node, error_text.as_str())
-                .unwrap_or(format!("Syntax Error: Unexpected {}", error_text));
-
-            diagnostics.push(Diagnostic {
-                range: lsp_range,
-                severity: Some(DiagnosticSeverity::ERROR),
-                code: None,
-                code_description: None,
-                source: None,
-                message,
-                related_information: None,
-                tags: None,
-                data: None,
-            })
+        push_host_syntax_diagnostics(&mut diagnostics, content, &tree, file_type.clone());
+        if file_type == FileType::Xml {
+            let host_count = diagnostics.len();
+            push_xml_injected_objectscript_diagnostics(&mut diagnostics, content, &tree);
+            self.0
+                .client
+                .log_message(
+                    MessageType::INFO,
+                    format!(
+                        "XML diagnostic for {} -> host errors: {}, total errors after injected ObjectScript pass: {}",
+                        uri,
+                        host_count,
+                        diagnostics.len()
+                    ),
+                )
+                .await;
         }
         Ok(
             DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
@@ -950,14 +1019,26 @@ impl LanguageServer for BackendWrapper {
             && !path.ends_with(".rtn")
             && !path.ends_with(".mac")
             && !path.ends_with(".int")
+            && !path.ends_with(".xml")
         {
             return;
         }
         let file_type = if path.ends_with(".cls") {
             FileType::Cls
+        } else if path.ends_with(".xml") {
+            FileType::Xml
         } else {
             FileType::Routine
         };
+        if file_type == FileType::Xml {
+            self.0
+                .client
+                .log_message(
+                    MessageType::INFO,
+                    format!("Tracking XML document in objectscript-lsp: {}", uri),
+                )
+                .await;
+        }
         self.0.handle_did_open(
             uri,
             params.text_document.text,
@@ -978,6 +1059,7 @@ impl LanguageServer for BackendWrapper {
             && !path.ends_with(".rtn")
             && !path.ends_with(".mac")
             && !path.ends_with(".int")
+            && !path.ends_with(".xml")
         {
             return;
         }
@@ -990,6 +1072,8 @@ impl LanguageServer for BackendWrapper {
             let new_version = params.text_document.version;
             let file_type = if path.ends_with(".cls") {
                 FileType::Cls
+            } else if path.ends_with(".xml") {
+                FileType::Xml
             } else {
                 FileType::Routine
             };
@@ -1019,44 +1103,9 @@ impl LanguageServer for BackendWrapper {
                 text.replace_range(start_byte..end_byte, &change.text);
             }
 
-            let parsed: Option<Tree> = {
-                let mut parser = project.parsers.cls.lock();
-                parser.parse(&text, None)
-            }; // lock guard drops here
-
-            let new_tree = match parsed {
-                Some(t) => t,
-                None => {
-                    self.0
-                        .client
-                        .log_message(
-                            MessageType::WARNING,
-                            "Incremental parse failed.".to_string(),
-                        )
-                        .await;
-                    return;
-                }
-            };
-
-            // Insert/update doc record so future incremental changes work
-            {
-                let Some(class_name) =
-                    get_class_name_from_root(text.as_str(), new_tree.root_node())
-                else {
-                    eprintln!("Error: Failed to get class name");
-                    return;
-                };
-                let mut data = project.data.write();
-                data.add_document_if_absent(
-                    uri.clone(),
-                    text.clone(),
-                    new_tree.clone(),
-                    file_type,
-                    Some(class_name),
-                    None,
-                    Some(new_version),
-                );
-            }
+            // Reuse normal open handling so XML docs are tracked and ObjectScript docs still
+            // populate their semantic state when a change arrives before an explicit didOpen.
+            project.handle_document_opened(uri, text, file_type, new_version);
             return;
         };
 
@@ -1120,21 +1169,26 @@ impl LanguageServer for BackendWrapper {
             }
         }
 
-        let parsed: Option<Tree> = {
-            if file_type == FileType::Cls {
+        let parsed: Option<Tree> = match file_type {
+            FileType::Cls => {
                 let mut parser = project.parsers.cls.lock();
                 if did_full_replace {
                     parser.parse(&old_text, None)
                 } else {
                     parser.parse(&old_text, Some(&old_tree))
                 }
-            } else {
+            }
+            FileType::Routine => {
                 let mut parser = project.parsers.routine.lock();
                 if did_full_replace {
                     parser.parse(&old_text, None)
                 } else {
                     parser.parse(&old_text, Some(&old_tree))
                 }
+            }
+            FileType::Xml => {
+                let mut parser = project.parsers.xml.lock();
+                parser.parse(&old_text, None)
             }
         }; // lock guard drops here
 
@@ -1162,6 +1216,10 @@ impl LanguageServer for BackendWrapper {
             }
         }
 
+        if file_type == FileType::Xml {
+            return;
+        }
+
         if new_tree.root_node().has_error() {
             self.0
                 .client
@@ -1182,7 +1240,11 @@ mod tests {
     use objectscript_core::workspace::ProjectState;
     use std::env;
     use std::path::PathBuf;
-    use tower_lsp::lsp_types::Url;
+    use tower_lsp::lsp_types::{
+        DocumentDiagnosticReport, DocumentDiagnosticReportResult, PartialResultParams,
+        TextDocumentIdentifier, Url, WorkDoneProgressParams,
+    };
+    use tower_lsp::LspService;
 
     async fn setup_backend_and_workspace(project_root: PathBuf) -> (BackendTester, Url) {
         let state = ProjectState::new();
@@ -1307,6 +1369,188 @@ mod tests {
                 RefactorLevel::ForCommands,
                 RefactorLevel::All,
             ]
+        );
+        assert!(selectable_document_refactor_levels(FileType::Xml).is_empty());
+    }
+
+    #[test]
+    fn file_type_from_path_detects_xml_documents() {
+        assert_eq!(file_type_from_path("/tmp/test.xml"), Some(FileType::Xml));
+    }
+
+    #[test]
+    fn handle_document_opened_tracks_xml_without_semantic_analysis() {
+        let state = ProjectState::new();
+        let uri = Url::parse("file:///tmp/example.xml").unwrap();
+        let content = r#"<Class>
+<Method name="Test">
+<Implementation><![CDATA[
+set x = 1
+if  {
+]]></Implementation>
+</Method>
+</Class>"#;
+
+        state.handle_document_opened(uri.clone(), content.to_string(), FileType::Xml, 1);
+
+        let data = state.data.read();
+        let document = data.documents.get(&uri).expect("missing xml document");
+
+        assert_eq!(document.file_type, FileType::Xml);
+        assert!(document.class_id.is_none());
+        assert!(document.routine_id.is_none());
+        assert!(document.local_semantic_model_id.is_none());
+        assert!(document.class_name.is_none());
+        assert!(document.routine_name.is_none());
+    }
+
+    #[test]
+    fn xml_implementation_blocks_produce_objectscript_diagnostics() {
+        let state = ProjectState::new();
+        let uri = Url::parse("file:///tmp/example.xml").unwrap();
+        let content = r#"<Class>
+<Method name="Test">
+<Implementation><![CDATA[
+set = 1
+]]></Implementation>
+</Method>
+</Class>"#;
+
+        state.handle_document_opened(uri.clone(), content.to_string(), FileType::Xml, 1);
+        let (_, stored_content, _, tree) = state
+            .get_document_info(&uri)
+            .expect("missing stored xml document");
+
+        let mut diagnostics = Vec::new();
+        push_xml_injected_objectscript_diagnostics(
+            &mut diagnostics,
+            stored_content.as_str(),
+            &tree,
+        );
+
+        assert!(!diagnostics.is_empty());
+    }
+
+    #[test]
+    fn xml_implementation_blocks_with_fake_cdata_markers_produce_diagnostics() {
+        let state = ProjectState::new();
+        let uri = Url::parse("file:///tmp/export.xml").unwrap();
+        let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Export generator="IRIS" version="26">
+<Class name="%SYS.Python">
+<Method name="testing">
+<Implementation> ![CDATA [
+ s x = 2
+ w !, x "2"
+ if x = 2 {
+    w !, "hello"
+    q
+ }
+ else {
+    w "goodbye"
+    q
+ }
+]]
+</Implementation>
+</Method>
+</Class>
+</Export>"#;
+
+        state.handle_document_opened(uri.clone(), content.to_string(), FileType::Xml, 1);
+        let (_, stored_content, _, tree) = state
+            .get_document_info(&uri)
+            .expect("missing stored xml document");
+
+        let ranges = super::xml_objectscript_implementation_ranges(tree.root_node(), &stored_content);
+        assert!(
+            !ranges.is_empty(),
+            "expected injection ranges, xml tree was:\n{}",
+            objectscript_core::common::pretty_print_tree(&tree, &stored_content)
+        );
+
+        let mut diagnostics = Vec::new();
+        push_xml_injected_objectscript_diagnostics(
+            &mut diagnostics,
+            stored_content.as_str(),
+            &tree,
+        );
+
+        assert!(
+            !diagnostics.is_empty(),
+            "expected injected diagnostics, ranges were: {:?}",
+            ranges
+        );
+    }
+
+    #[tokio::test]
+    async fn diagnostic_request_returns_injected_objectscript_errors_for_xml_documents() {
+        let (service, _socket) = LspService::build(|client| BackendWrapper::new(client))
+            .custom_method(
+                "objectscript/dependencies",
+                BackendWrapper::objectscript_dependencies,
+            )
+            .finish();
+        let backend = service.inner();
+
+        let workspace_root = env::current_dir().unwrap();
+        let workspace_uri = Url::from_file_path(&workspace_root).unwrap();
+        let state = ProjectState::new();
+        state
+            .project_root_path
+            .set(Some(workspace_root.clone()))
+            .expect("failed to set workspace root");
+        backend.0.add_project(workspace_uri.clone(), state);
+
+        let uri = Url::from_file_path(workspace_root.join("objectscript-tests").join("export.xml"))
+            .unwrap();
+        let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Export generator="IRIS" version="26">
+<Class name="%SYS.Python">
+<Method name="testing">
+<Implementation> ![CDATA [
+ s x = 2
+ w !, x "2"
+ if x = 2 {
+    w !, "hello"
+    q
+ }
+ else {
+    w "goodbye"
+    q
+ }
+]]
+</Implementation>
+</Method>
+</Class>
+</Export>"#;
+
+        let project = backend
+            .0
+            .get_project(&workspace_uri)
+            .expect("missing project state");
+        project.handle_document_opened(uri.clone(), content.to_string(), FileType::Xml, 1);
+
+        let report = backend
+            .diagnostic(DocumentDiagnosticParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                identifier: None,
+                previous_result_id: None,
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+            })
+            .await
+            .expect("diagnostic request failed");
+
+        let items = match report {
+            DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(report)) => {
+                report.full_document_diagnostic_report.items
+            }
+            other => panic!("unexpected diagnostic report: {other:?}"),
+        };
+
+        assert!(
+            !items.is_empty(),
+            "expected diagnostic() to return injected ObjectScript errors for XML"
         );
     }
 

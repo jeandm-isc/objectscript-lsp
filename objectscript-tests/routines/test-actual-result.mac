@@ -21,10 +21,10 @@ check2()
  i x = 2 d check2Subroutine
 
 check2Subroutine
- set x = 1.2
- set y = 1.2
- w !,"this code does execute" 
- quit
+    set x = 1.2
+    set y = 1.2
+    w !,"this code does execute" 
+    quit
 
 check() private
  set x = 2
@@ -36,17 +36,17 @@ check() private
   quit
 
 checkSubroutine
- new x
- set x = 250
- w !, x 
- quit
+    new x
+    set x = 250
+    w !, x 
+    quit
 
 
 checkSubroutine1
- set x = 1.2
- set y = 1.2
- w !,"goodbye" d checkSubroutine
- quit
+    set x = 1.2
+    set y = 1.2
+    w !,"goodbye" d checkSubroutine
+    quit
 
 potentialS()
  set x = 2

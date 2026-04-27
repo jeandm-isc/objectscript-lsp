@@ -22,6 +22,19 @@ fn make_range(start_point: Point, end_point: Point, start_byte: usize, end_byte:
     }
 }
 
+// Formatting rules: Note that this can only be done after the single line statements are converted to their block
+// versions
+// For root statements: 4 spaces before statement (1 tab) (besides tags and tags with parameters and procedures)
+// For nested statements: For each nesting: + 4 spaces?
+// write out all the keywords full names (not shorthand)
+// keywords should be all lowercase
+// subroutine (tags/tags_with_params) and procedure names should be camelcase
+//
+//
+// If I want to include the tree node types as an MCP tool, how can I do this?
+// It is super long, so would I need a grep tool?
+//
+
 fn subroutine_range(statements: &[Node], index: usize, root: Node) -> Range {
     let start_statement = statements[index];
     let Some(start_node) = routine_statement_item(start_statement) else {
@@ -193,6 +206,7 @@ pub fn lifted_statement_text_from_dotted_statement(
     Some(statement_text.trim_end_matches('\r').to_string())
 }
 
+/// Counts the number of dots in the given dotted statement node
 fn dotted_statement_depth(dotted_statement: Node) -> usize {
     get_node_children(dotted_statement)
         .into_iter()
@@ -551,7 +565,7 @@ fn build_generated_subroutine_text(
         if trimmed.is_empty() {
             continue;
         }
-        generated.push(' ');
+        generated.push_str("    ");
         generated.push_str(trimmed);
         generated.push_str(newline);
     }
@@ -563,7 +577,7 @@ fn build_generated_subroutine_text(
         .map(is_quit_statement_line)
         .unwrap_or(false);
     if !has_trailing_quit {
-        generated.push_str(" quit");
+        generated.push_str("    quit");
         generated.push_str(newline);
     }
     if after_insert.is_empty() || !after_insert.starts_with(newline) {

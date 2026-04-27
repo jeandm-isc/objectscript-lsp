@@ -3,7 +3,7 @@
 ## Status
 
 **Status**: Active Development  
-**Last Updated**: 2026-04-17  
+**Last Updated**: 2026-04-27  
 **Authors**: Repository maintainers
 
 ---
@@ -32,6 +32,7 @@ Developers working with InterSystems ObjectScript lack modern IDE features when 
 | G5 | Handle ObjectScript scoping rules (ProcedureBlock) | Correctness requires language-specific semantics |
 | G6 | Expose class-level dependency analysis through LSP | Enable tooling features beyond navigation (impact, graphing, audits) |
 | G7 | Expose dotted-DO routine refactors through standard LSP code actions | Make routine modernization available without editor-specific logic |
+| G8 | Publish syntax diagnostics for tracked host documents, including injected ObjectScript inside XML `Implementation` blocks | Mixed-language editing should still surface parse errors at the right document positions |
 
 ### Non-Goals
 
@@ -48,7 +49,7 @@ Developers working with InterSystems ObjectScript lack modern IDE features when 
 
 ### Overview
 
-Build a Rust-based Language Server implementing LSP over stdio, using Tree-sitter for incremental parsing and maintaining semantic models that accurately represent ObjectScript's class/method/variable structure with proper scoping rules.
+Build a Rust-based Language Server implementing LSP over stdio, using Tree-sitter for incremental parsing, maintaining semantic models that accurately represent ObjectScript's class/method/variable structure with proper scoping rules, and tracking XML host documents so injected ObjectScript ranges can participate in syntax diagnostics.
 
 ### Architecture
 
@@ -68,7 +69,7 @@ Build a Rust-based Language Server implementing LSP over stdio, using Tree-sitte
 │  ┌─────────────────────────────┐   │  │  OverrideIndex    │   │  │
 │  │  Tree-sitter Parsers        │   │  │  ScopeTree        │   │  │
 │  │ (.cls, .inc, .rtn, .mac,    │   │  └──────────────────┘   │  │
-│  │              .int)          │   │                         │  │
+│  │        .int, opened .xml)   │   │                         │  │
 │  └─────────────────────────────┘   └─────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -149,7 +150,7 @@ pub struct OverrideIndex {
 
 **Evidence**: `src/override_index.rs:6-15`, `src/global_semantic.rs:260-350`
 
-#### 6. Tree-sitter Node Shape Compatibility (v1.3.6)
+#### 6. Tree-sitter Node Shape Compatibility (v1.7.13)
 
 The parser integration was updated to match current `tree-sitter-objectscript` node shapes:
 
@@ -203,6 +204,24 @@ Response shape:
 
 **Evidence**: `src/main.rs`, `src/server.rs`, `src/workspace.rs`, `src/dependency_tracker.rs`
 
+#### 9. Query-Driven XML Injection Diagnostics
+
+Mixed-language diagnostics use the same XML injection query shape as the editor highlighting rules:
+
+- Parse the host document with the XML parser.
+- Run the XML injection query and capture only `@injection.content`.
+- Parse those included ranges with the ObjectScript playground grammar.
+- Report resulting error nodes in the original XML document coordinates.
+
+Tracked XML documents keep a `Document` entry in project state, but they do not enter the class/routine semantic rebuild or refactor pipeline.
+
+**Rationale**:
+- Keep diagnostic capture boundaries aligned with the injection rules users already see in the editor.
+- Avoid treating XML host documents as if they were native ObjectScript classes or routines.
+- Reuse existing ObjectScript error-node collection without range-remapping glue code.
+
+**Evidence**: `crates/objectscript-core/src/common.rs`, `crates/objectscript-core/src/workspace.rs`, `src/lsp.rs`
+
 ### Data Flow
 
 #### Workspace Indexing
@@ -221,6 +240,22 @@ Response shape:
    c. Build override_index
    d. For each class/method: build variables
    e. Rebuild dependency trackers (class/method/variable/oref/sql)
+```
+
+XML documents are not part of this background indexing pass. They are tracked when the editor opens or changes them.
+
+#### XML + Injected ObjectScript Diagnostics
+
+```
+1. Receive `didOpen` / `didChange` for an `.xml` document
+2. Parse and store the XML host tree in ProjectData
+3. On `textDocument/diagnostic`:
+   a. Collect XML host parse errors
+   b. Run the XML injection query for `Implementation` blocks
+   c. Capture `@injection.content` ranges
+   d. Parse those ranges with the ObjectScript playground grammar via included ranges
+   e. Collect ObjectScript error nodes in host-document coordinates
+4. Publish combined diagnostics back to the editor
 ```
 
 #### Go-to-Definition (Variable)
@@ -343,6 +378,7 @@ Response shape:
 | Incremental parse | Editing doesn't corrupt semantic model |
 | Inheritance | Class keyword inheritance computed correctly |
 | Dotted-DO refactor | Returns correct document/workspace edits without mutating cached text first |
+| XML injected diagnostics | Invalid ObjectScript inside XML `Implementation` blocks is reported at the correct XML range |
 
 ---
 
@@ -369,6 +405,8 @@ Response shape:
 - [x] Custom dependency endpoint (`objectscript/dependencies`)
 - [x] Document-scoped dotted-DO refactor code action
 - [x] Workspace-scoped dotted-DO refactor command/code action
+- [x] Syntax diagnostics for tracked ObjectScript documents
+- [x] Query-driven ObjectScript diagnostics for XML `Implementation` blocks
 - [ ] Find references
 - [ ] Document symbols
 - [ ] Workspace symbols
@@ -376,7 +414,8 @@ Response shape:
 ### Phase 4: Extended Support (Planned)
 
 - [ ] Properties and parameters
-- [ ] Diagnostics (undefined variables)
+- [ ] Semantic diagnostics (undefined variables, unresolved symbols)
+- [ ] Broader mixed-language support beyond XML `Implementation` blocks
 - [ ] Improve routine semantic coverage beyond procedures/subroutines/variables
 - [ ] Formatting
 
@@ -398,9 +437,11 @@ Response shape:
 
 1. Source files are UTF-8 encoded
 2. Editor provides incremental text changes (not full file on each keystroke)
-3. Workspace contains a single project root (no multi-root workspace support)
+3. Editor provides one or more workspace folders, and document routing uses the deepest containing workspace
 4. Class names are unique within a workspace
 5. Inheritance depth is bounded (no deep recursion concerns)
+6. XML files are tracked when opened or changed, but they are not background-indexed from the filesystem walk
+7. Mixed-language diagnostics are currently limited to XML `Implementation` blocks captured by the injection query
 
 ---
 
@@ -415,5 +456,6 @@ Response shape:
 | Index-Based References | `src/parse_structures.rs` | 6-29 |
 | ScopeTree | `src/scope_tree.rs` | 50-67 |
 | Override Index | `src/override_index.rs`, `src/global_semantic.rs` | 6-15, 260-350 |
+| XML Injection Diagnostics | `crates/objectscript-core/src/common.rs`, `crates/objectscript-core/src/workspace.rs`, `src/lsp.rs` | all |
 | Async Indexing | `src/server.rs` | 120-195 |
 | Test Files | `objectscript-tests/`, `src/test.rs` | all |

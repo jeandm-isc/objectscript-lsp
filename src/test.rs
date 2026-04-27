@@ -703,8 +703,32 @@ check()
 
 check()
  i x = 2 {
-  set y = 5
-  set z = 6
+    set y = 5
+    set z = 6
+ }
+ quit
+"#;
+
+        let actual = refactor_conditionals(input, FileType::Routine);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn refactors_nested_old_if_into_consistently_indented_blocks() {
+        let input = r#"ROUTINE test
+
+check()
+ i x = 2 w hi i y = 5 w goodbye
+ quit
+"#;
+        let expected = r#"ROUTINE test
+
+check()
+ i x = 2 {
+    w hi
+    i y = 5 {
+       w goodbye
+    }
  }
  quit
 "#;

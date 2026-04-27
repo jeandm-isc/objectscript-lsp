@@ -11,10 +11,11 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 - **Go-to-Implementation**: Find method overrides in subclasses
 - **Inheritance Tracking**: Track which methods are overridden and by which subclasses
 - **Dependency Tracking API**: Expose class dependency edges through `objectscript/dependencies`
+- **Syntax Diagnostics**: Publish Tree-sitter parse errors for tracked ObjectScript documents and for ObjectScript captured from XML `Implementation` blocks
 - **Routine Refactor Code Actions**: Rewrite dotted `DO` statements for a single routine or an entire workspace
 
 **Planned Features:**
-- Diagnostics: Find undefined variables and symbol references
+- Diagnostics: Add semantic diagnostics (undefined variables, unresolved symbols, broader mixed-language coverage)
 - Formatting: Additional formatting support beyond the dotted-DO refactor
 - Strict mode with explicit variable declarations
 - Properties, parameters, relationships, queries, indexes, and other class members
@@ -81,7 +82,8 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
                     ┌─────────────────┐     ┌─────────────────┐
                     │ Source Files    │     │ Tree-sitter     │
                     │ (.cls,.inc,     │     │ Parsing         │
-                    │ .rtn,.mac,.int) │     │                 │
+                    │ .rtn,.mac,.int, │     │                 │
+                    │ opened .xml)    │     │                 │
                     └─────────────────┘     └─────────────────┘
 ```
 
@@ -112,6 +114,7 @@ ObjectScript LSP is a Language Server Protocol implementation for InterSystems O
 - **Incremental Parsing**: Tree-sitter's edit/reparse for sub-millisecond updates
 - **Concurrent Safety**: RwLock on ProjectData allows parallel reads, exclusive writes
 - **Workspace Indexing**: Background task (spawn_blocking) to avoid blocking LSP responses
+- **Mixed-Language Diagnostics**: XML host trees and injected ObjectScript ranges are parsed separately so diagnostics can be published in the original XML document coordinates
 - **Grammar Compatibility**: Parser walks are written against current node kinds (`statement`, `return_type`, `class_name`) with filtering by kind instead of fixed child positions where possible
 
 ---
@@ -185,10 +188,23 @@ GlobalSemanticModel
 2. LSP applies edits to cached content
 3. LSP performs incremental Tree-sitter reparse
 4. LSP updates document in ProjectData
-5. If no parse errors: rebuild semantics for affected document
-6. Recompute dependency trackers from refreshed semantic state
+5. If the document is a class or routine file and has no parse errors: rebuild semantics for the affected document
+6. Recompute dependency trackers from refreshed semantic state for class/routine documents
+7. If the document is XML: keep the tracked document updated, but skip semantic rebuilds and refactor planning
 
-### 6.3 Go-to-Definition Flow
+### 6.3 Diagnostic Flow
+
+1. Editor sends `textDocument/diagnostic`
+2. LSP reads the tracked document snapshot from ProjectData
+3. LSP collects host-language Tree-sitter error nodes
+4. If the document is XML:
+   - parse the XML host tree
+   - run the XML injection query for `Implementation` blocks
+   - capture `@injection.content` ranges
+   - parse those ranges with the ObjectScript playground grammar using included ranges
+5. LSP converts all captured error nodes to document diagnostics in host-document coordinates
+
+### 6.4 Go-to-Definition Flow
 
 1. Editor sends `textDocument/definition(uri, position)`
 2. LSP finds syntax node at position
@@ -197,7 +213,7 @@ GlobalSemanticModel
 5. Lookup in ScopeTree (private) or GlobalSemanticModel (public)
 6. Return location(s) to editor
 
-### 6.4 Dotted-DO Refactor Flow
+### 6.5 Dotted-DO Refactor Flow
 
 1. Editor requests `textDocument/codeAction`
 2. LSP asks `ProjectState` for a preview refactor for the current routine document
@@ -206,7 +222,7 @@ GlobalSemanticModel
 5. Editor applies the edit
 6. LSP refreshes cached documents from `didChange` or `didChangeWatchedFiles`
 
-### 6.5 Dependency Request Flow
+### 6.6 Dependency Request Flow
 
 1. Editor sends custom request `objectscript/dependencies(uri, className?)`
 2. Backend resolves workspace from `uri`
@@ -237,7 +253,8 @@ GlobalSemanticModel
 │                    │ Workspace   │  │
 │                    │ (.cls/.inc/ │  │
 │                    │ .rtn/.mac/  │  │
-│                    │ .int files) │  │
+│                    │ .int files, │  │
+│                    │ opened .xml)│  │
 │                    └─────────────┘  │
 └─────────────────────────────────────┘
 ```
@@ -361,6 +378,7 @@ Quality
 | QS-2 | Developer requests go-to-definition on variable | Returns correct location(s) within 50ms |
 | QS-3 | Workspace with 100 classes opens | Indexing completes in background < 5s |
 | QS-4 | Developer requests dependency graph for a class | Returns dependency payload consistent with semantic model state |
+| QS-5 | Developer edits invalid ObjectScript inside XML `Implementation` block | Diagnostic is published at the correct XML document range |
 
 ---
 
@@ -380,7 +398,7 @@ Quality
 |------|-------------|----------|
 | TD-1 | Routine semantic coverage is narrower than class coverage, especially outside procedures/subroutines/variable analysis | High |
 | TD-2 | Properties, parameters not implemented | Medium |
-| TD-3 | No diagnostic publishing yet | Medium |
+| TD-3 | Diagnostics currently cover syntax/tree errors and XML-hosted `Implementation` injections, but not semantic/lint-style analysis | Medium |
 | TD-4 | Limited error recovery in semantic building | Low |
 
 ---
@@ -403,15 +421,16 @@ Quality
 ## Assumptions
 
 1. Class support is currently broader than routine support, but `.inc`, `.rtn`, `.mac`, and `.int` files are indexed and can participate in dotted-DO refactor actions
-2. Single workspace per project (no multi-root workspace support yet)
+2. Editor may provide multiple workspace folders; documents route to the deepest containing workspace
 3. All files are UTF-8 encoded
 4. Editor sends incremental text changes (not full file on each edit)
+5. XML files are tracked when opened or changed, but they are not part of the background filesystem indexing pass yet
 
 ## Open Questions
 
 1. How to handle generated code (e.g., from XData blocks)?
 2. Should cross-workspace symbol lookup be supported?
-3. How to surface diagnostic information to the editor?
+3. How broad should mixed-language support become beyond XML `Implementation` blocks?
 
 ## Evidence
 

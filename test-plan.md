@@ -1,6 +1,6 @@
 # Test Plan
 
-Execution Status: Partially executed (core dependency and navigation scenarios implemented and passing)
+Execution Status: Verified with `cargo test` on 2026-04-27: 29 passed, 1 failed (`refactors_old_dotted_do_into_generated_subroutines`); dependency, navigation, refactor, and XML diagnostic scenarios are represented in source tests.
 
 ## 1. Scope and Objectives
 - Scope mode: `repo`
@@ -11,12 +11,12 @@ Execution Status: Partially executed (core dependency and navigation scenarios i
   - LSP document lifecycle behavior that affects the above (`initialize`, `did_open`, `did_change`)
 - Out of scope (for now):
   - Formatting behavior
-  - Diagnostics/find-references feature behavior
+  - Semantic/lint diagnostics and broader mixed-language support beyond XML `Implementation` coverage
   - Non-CLS semantic features (properties/parameters/index/query projection semantics beyond current parsing)
 - Confidence target:
   - P0/P1 scenarios deterministic and covered before shipping navigation/dependency features broadly.
 - Release context:
-  - Current grammar baseline is `tree-sitter-objectscript = 1.7.12`.
+  - Current grammar baseline is `tree-sitter-objectscript = 1.7.13`.
 
 ## 2. System Under Test
 - Core components:
@@ -116,6 +116,8 @@ Execution Status: Partially executed (core dependency and navigation scenarios i
 - `src/test.rs::test_goto_definition_public_variable_scope_and_workspace_resolution` -> covers EC-GDEF-002/005.
 - `src/test.rs::test_goto_implementation_returns_all_subclass_overrides` -> covers EC-GIMP-002.
 - `src/test.rs::test_goto_implementation_includes_private_override` -> covers EC-GIMP-003.
+- `src/test.rs::refactors_nested_old_if_into_consistently_indented_blocks` -> covers conditional refactor indentation regression.
+- `src/lsp.rs` XML diagnostic tests -> cover tracked XML documents, `Implementation` capture ranges, and injected ObjectScript diagnostic requests.
 - Blind spots today:
   - No direct LSP request tests for `goto_definition` or `goto_implementation`.
   - No lifecycle regression tests for `did_change` incremental/full edit behavior.
@@ -166,25 +168,26 @@ Execution Status: Partially executed (core dependency and navigation scenarios i
   - EC-GIMP-002, EC-GIMP-003
 - Implemented endpoint:
   - `objectscript/dependencies` custom request added in `src/main.rs` and handled in `src/server.rs`.
+- Additional implemented behavior since the initial draft:
+  - document/workspace refactor command coverage for routine rewrites
+  - XML host tracking plus injected ObjectScript diagnostic coverage for `Implementation` blocks
 - Added fixtures:
   - `objectscript-tests/navigation/implementation/super.cls`
   - `objectscript-tests/navigation/implementation/sub_public.cls`
   - `objectscript-tests/navigation/implementation/sub_private.cls`
-- Commands run:
-  - `cargo test test_goto_definition_private_variable_procedure_block -- --nocapture`
-  - `cargo test test_goto_definition_public_variable_scope_and_workspace_resolution -- --nocapture`
-  - `cargo test test_goto_implementation_returns_all_subclass_overrides -- --nocapture`
-  - `cargo test test_goto_implementation_includes_private_override -- --nocapture`
-  - `cargo test test_dependency_tracker_extends_edges_and_oref_storage -- --nocapture`
+- Latest verification command:
   - `cargo test`
-- Outcome:
-  - `11 passed; 0 failed`
+- Latest outcome:
+  - `29 passed; 1 failed`
+  - Failing test: `test::tests::refactors_old_dotted_do_into_generated_subroutines`
+  - Failure summary: expected dotted-DO refactor indentation no longer matches the formatter's current output
+  - Build warnings: unused imports in `src/test.rs`, and unused helper functions in `src/lsp.rs`
 
 ## Assumptions
 - Dependency tracking is validated at semantic/workspace level now, and LSP exposure exists via `objectscript/dependencies`; dedicated API contract tests are pending.
 - `goto_definition` scope in this phase is variable identifiers only.
 - `goto_implementation` is currently expected to trigger from method-definition identifiers, not arbitrary call sites.
-- Fixture classes in `objectscript-tests/` are authoritative for intended parsing behavior under grammar `1.3.6`.
+- Fixture classes in `objectscript-tests/` are authoritative for intended parsing behavior under grammar `1.7.13`.
 - Deterministic single-process test execution is acceptable; no concurrency stress tests yet.
 
 ## Open Questions
@@ -197,7 +200,7 @@ Execution Status: Partially executed (core dependency and navigation scenarios i
 - `src/main.rs:27` (custom method registration for `objectscript/dependencies`)
 - `src/server.rs:27` (`objectscript_dependencies` request handler)
 - `src/workspace.rs:2396` (`get_dependency_trackers` query helper)
-- `src/lsp.rs:41` (server capabilities include definition/implementation/references/symbol/code actions and experimental dependency provider flag)
+- `src/lsp.rs` (`build_caps` advertises definition, implementation, diagnostics, refactor code actions/commands, and the experimental dependency provider flag)
 - `src/lsp.rs:170` (`goto_definition` entry)
 - `src/lsp.rs:230` (`goto_definition` handles `objectscript_identifier` path)
 - `src/lsp.rs:291` (`goto_implementation` entry)

@@ -21,6 +21,7 @@ use crate::scope_structures::{
     ClassGlobalSymbolId, MethodGlobalSymbol, MethodGlobalSymbolId, ProcedureGlobalSymbolId,
     RoutineGlobalSymbolId, SubroutineGlobalSymbolId, VariableGlobalSymbolId,
 };
+use crate::scope_tree::ScopeTree;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
@@ -30,10 +31,12 @@ use tower_lsp::lsp_types::Url;
 use tree_sitter::{Node, Parser, Point, Range, Tree};
 use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT_UDL;
 use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
+use tree_sitter_xml::LANGUAGE_XML;
 
 pub struct WorkspaceParsers {
     pub routine: Mutex<Parser>,
     pub cls: Mutex<Parser>,
+    pub xml: Mutex<Parser>,
 }
 
 impl Debug for WorkspaceParsers {
@@ -47,6 +50,7 @@ impl WorkspaceParsers {
     ///
     /// - `cls` uses `LANGUAGE_OBJECTSCRIPT_UDL`
     /// - `routine` uses `LANGUAGE_OBJECTSCRIPT_ROUTINE`
+    /// - `xml` uses `LANGUAGE_XML`
     ///
     /// Panics if either grammar fails to load (intended to fail-fast during startup).
     pub fn new() -> Self {
@@ -60,9 +64,15 @@ impl WorkspaceParsers {
             .set_language(&LANGUAGE_OBJECTSCRIPT_ROUTINE.into())
             .expect("Error loading ObjectScript routine grammar");
 
+        let mut xml_parser = Parser::new();
+        xml_parser
+            .set_language(&LANGUAGE_XML.into())
+            .expect("Error loading XML grammar");
+
         Self {
             routine: Mutex::new(routine_parser),
             cls: Mutex::new(cls_parser),
+            xml: Mutex::new(xml_parser),
         }
     }
 }
@@ -198,6 +208,9 @@ impl ProjectData {
             };
             (document.file_type.clone(), document.content.clone())
         };
+        if filetype == FileType::Xml {
+            return None;
+        }
         let updated_content = match refactor_level {
             RefactorLevel::DoCommands => {
                 if filetype != FileType::Routine {
@@ -273,6 +286,20 @@ impl ProjectData {
         routine_name: Option<String>,
         version: Option<i32>,
     ) {
+        if filetype == FileType::Xml {
+            let document = Document::new(
+                code,
+                tree,
+                filetype,
+                None,
+                None,
+                ScopeTree::new_empty_document(),
+                version,
+            );
+            self.documents.insert(url, document);
+            return;
+        }
+
         if filetype == FileType::Routine {
             let Some(routine_name) = routine_name else {
                 eprintln!(
@@ -519,6 +546,24 @@ impl ProjectData {
         version: i32,
         content: &str,
     ) {
+        if file_type == FileType::Xml {
+            let Some(document) = self.get_document_mut(&url) else {
+                generic_exit_statements("ProjectData", "update_document");
+                return;
+            };
+            document.version = Some(version);
+            document.file_type = file_type;
+            document.tree = tree;
+            document.content = content.to_string();
+            document.class_name = None;
+            document.routine_name = None;
+            document.class_id = None;
+            document.routine_id = None;
+            document.local_semantic_model_id = None;
+            document.scope_tree = ScopeTree::new_empty_document();
+            return;
+        }
+
         if file_type == FileType::Routine {
             let Some(routine_name) =
                 get_routine_name_from_root(content, tree.root_node(), Path::new(url.path()))
@@ -3839,30 +3884,59 @@ impl ProjectState {
         version: i32,
     ) {
         // Parse OUTSIDE lock
-        let tree = if file_type == FileType::Cls {
-            match self.parsers.cls.lock().parse(&text, None) {
+        let tree = match file_type {
+            FileType::Cls => match self.parsers.cls.lock().parse(&text, None) {
                 Some(t) => t,
                 None => {
                     eprintln!("parse failed for cls file with content: {}", text);
                     generic_exit_statements("ProjectState", "handle_document_opened");
                     return;
                 }
-            }
-        } else {
-            match self.parsers.routine.lock().parse(&text, None) {
+            },
+            FileType::Routine => match self.parsers.routine.lock().parse(&text, None) {
                 Some(t) => t,
                 None => {
                     eprintln!("parse failed for routine file with content: {}", text);
                     generic_exit_statements("ProjectState", "handle_document_opened");
                     return;
                 }
-            }
+            },
+            FileType::Xml => match self.parsers.xml.lock().parse(&text, None) {
+                Some(t) => t,
+                None => {
+                    eprintln!("parse failed for xml file with content: {}", text);
+                    generic_exit_statements("ProjectState", "handle_document_opened");
+                    return;
+                }
+            },
         };
 
         eprintln!(
             "IN HANDLE_DOCUMENT_OPENED: {:?}",
             tree.root_node().named_child(0)
         );
+
+        if file_type == FileType::Xml {
+            let mut data = self.data.write();
+            let existing_snapshot = data
+                .documents
+                .get(&url)
+                .map(|d| (d.content.clone(), d.file_type.clone()));
+
+            match existing_snapshot {
+                None => {
+                    data.add_document(url, text, tree, file_type, None, None, Some(version));
+                }
+                Some((old_text, old_type)) => {
+                    if old_text != text || old_type != file_type {
+                        data.update_document(url, tree, file_type, version, &text);
+                    } else if let Some(doc) = data.documents.get_mut(&url) {
+                        doc.version = Some(version);
+                    }
+                }
+            }
+            return;
+        }
 
         if file_type == FileType::Routine {
             let Some(routine_name) =

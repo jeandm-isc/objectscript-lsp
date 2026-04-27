@@ -1,7 +1,8 @@
 use crate::dependency_tracker::MethodCallSite;
 use crate::override_index::OverrideIndex;
 use crate::parse_structures::{
-    ClassId, CodeMode, FileType, IfAndElse, Language, OldStatement, ReturnType, StatementType, UnresolvedCallSite, VarType,
+    ClassId, CodeMode, FileType, IfAndElse, Language, OldStatement, ReturnType, StatementType,
+    UnresolvedCallSite, VarType,
 };
 use crate::scope_structures::{ClassGlobalSymbolId, RoutineGlobalSymbolId, ScopeId};
 use crate::scope_tree::ScopeTree;
@@ -16,6 +17,28 @@ use tree_sitter::{
 };
 use tree_sitter_objectscript::LANGUAGE_OBJECTSCRIPT_UDL;
 use tree_sitter_objectscript_routine::LANGUAGE_OBJECTSCRIPT_ROUTINE;
+use tree_sitter_xml::LANGUAGE_XML;
+
+const XML_OBJECTSCRIPT_INJECTIONS_QUERY: &str = r#"
+(
+  element
+    (STag (Name) @_start_tag)
+    (content (CDSect (CData) @injection.content))
+    (ETag (Name) @_end_tag)
+  (#eq? @_start_tag "Implementation")
+  (#eq? @_end_tag "Implementation")
+  (#set! injection.language "objectscript")
+)
+(
+  element
+    (STag (Name) @_start_tag)
+    (content (CharData) @injection.content)
+    (ETag (Name) @_end_tag)
+  (#eq? @_start_tag "Implementation")
+  (#eq? @_end_tag "Implementation")
+  (#set! injection.language "objectscript")
+)
+"#;
 
 pub fn print_statements_exit_method_overrides_fn(
     method_name: &str,
@@ -264,7 +287,6 @@ pub fn point_to_byte(text: &str, point: Point) -> usize {
 /// Advances `(row, column)` by `changed_text`, returning the resulting `Point`.
 ///
 /// Newlines increment `row` and reset `column`; other chars add their UTF-8 byte length.
-
 pub fn advance_point(mut row: usize, mut column: usize, changed_text: &str) -> Point {
     for c in changed_text.chars() {
         if c == '\n' {
@@ -1535,6 +1557,42 @@ pub fn collect_error_nodes<'tree>(root: Node<'tree>) -> Vec<Node<'tree>> {
     out
 }
 
+pub fn xml_objectscript_implementation_ranges(root: Node, content: &str) -> Vec<Range> {
+    let language = LANGUAGE_XML.into();
+    let Some(query) = Query::new(&language, XML_OBJECTSCRIPT_INJECTIONS_QUERY).ok() else {
+        return Vec::new();
+    };
+    let capture_names = query.capture_names();
+    let mut cursor = QueryCursor::new();
+    let mut ranges = Vec::new();
+    let mut matches = cursor.matches(&query, root, content.as_bytes());
+
+    while let Some(query_match) = matches.next() {
+        for capture in query_match.captures {
+            let Some(name) = capture_names.get(capture.index as usize) else {
+                continue;
+            };
+            if *name != "injection.content" {
+                continue;
+            }
+            push_non_empty_xml_content_range(capture.node, content, &mut ranges);
+        }
+    }
+
+    ranges.sort_by_key(|range| (range.start_byte, range.end_byte));
+    ranges.dedup_by_key(|range| (range.start_byte, range.end_byte));
+    ranges
+}
+
+fn push_non_empty_xml_content_range(node: Node, content: &str, out: &mut Vec<Range>) {
+    let Some(text) = get_string_at_byte_range(content, node.byte_range()) else {
+        return;
+    };
+    if !text.trim().is_empty() {
+        out.push(node.range());
+    }
+}
+
 fn visit_errors<'tree>(
     node: Node<'tree>,
     cursor: &mut TreeCursor<'tree>,
@@ -1560,7 +1618,27 @@ fn visit_errors<'tree>(
     }
 }
 
-fn refactor_old_if_else_statement_argumentless(content: &str, root: Node, language: tree_sitter::Language, query_str: &str) -> Option<String> {
+// // TODO
+// fn refactor_routine_spacing() {
+
+// }
+
+// // TODO
+// fn refactor_class_spacing() {
+
+// }
+
+// // TODO
+// pub fn refactor_spacing(content, root:Node, language: tree_sitter::Language, query_str: &str) -> Option<String> {
+
+// }
+
+fn refactor_old_if_else_statement_argumentless(
+    content: &str,
+    root: Node,
+    language: tree_sitter::Language,
+    query_str: &str,
+) -> Option<String> {
     let old_match = get_if_else_statements(root, language, content, query_str)?;
     let open_brace_at = old_match.if_statement.keyword_old_range.end;
     // this has to have at least one statement, otherwise it wouldn't have matched as argumentless
@@ -1568,17 +1646,17 @@ fn refactor_old_if_else_statement_argumentless(content: &str, root: Node, langua
     let newline = detect_newline(content);
     let base_indent = line_indent_before(content, open_brace_at);
     let statement_indent = format!("{base_indent}   ");
-    let if_statements = normalized_statement_lines(content, old_match.if_statement.statement_ranges.as_slice())?;
-    let else_statements = normalized_statement_lines(content, old_match.else_statement.statement_ranges.as_slice())?;
+    let if_statements =
+        normalized_statement_lines(content, old_match.if_statement.statement_ranges.as_slice())?;
+    let else_statements = normalized_statement_lines(
+        content,
+        old_match.else_statement.statement_ranges.as_slice(),
+    )?;
     let if_indent = line_indent_before(content, old_match.if_statement.keyword_old_range.start);
     let mut replacement = String::from(" $TEST {");
     replacement.push_str(newline);
     replacement.push_str(
-        if_statements
-            .iter()
-            .map(|statement| format!("{statement_indent}{statement}"))
-            .collect::<Vec<_>>()
-            .join(newline)
+        indent_statement_lines(if_statements.as_slice(), statement_indent.as_str(), newline)
             .as_str(),
     );
     replacement.push_str(newline);
@@ -1590,12 +1668,12 @@ fn refactor_old_if_else_statement_argumentless(content: &str, root: Node, langua
     replacement.push_str(" {");
     replacement.push_str(newline);
     replacement.push_str(
-        else_statements
-            .iter()
-            .map(|statement| format!("{statement_indent}{statement}"))
-            .collect::<Vec<_>>()
-            .join(newline)
-            .as_str(),
+        indent_statement_lines(
+            else_statements.as_slice(),
+            statement_indent.as_str(),
+            newline,
+        )
+        .as_str(),
     );
     replacement.push_str(newline);
     replacement.push_str(base_indent.as_str());
@@ -1604,10 +1682,21 @@ fn refactor_old_if_else_statement_argumentless(content: &str, root: Node, langua
     let mut updated = content.to_string();
     updated.replace_range(open_brace_at..last_statement_end, replacement.as_str());
     Some(updated)
-
 }
 
-fn refactor_old_statement_argumentless(content: &str, file_type: FileType, query_str: &str, statement_type: StatementType) -> Option<String> { 
+fn remove_useless_if(content: &str, old_match: OldStatement) -> Option<String> {
+    let end = old_match.command_end_byte;
+    let start = old_match.keyword_old_range.start;
+    let mut updated = content.to_string();
+    updated.replace_range(start..end, "");
+    Some(updated)
+}
+fn refactor_old_statement_argumentless(
+    content: &str,
+    file_type: FileType,
+    query_str: &str,
+    statement_type: StatementType,
+) -> Option<String> {
     let tree;
     let language: tree_sitter::Language;
     if file_type == FileType::Routine {
@@ -1620,32 +1709,21 @@ fn refactor_old_statement_argumentless(content: &str, file_type: FileType, query
     let root = tree.root_node();
     let old_match;
     if statement_type == StatementType::For {
-        old_match = get_for_statement(
-        root,
-        language,
-        content,
-        query_str,
-        )?;
+        old_match = get_for_statement(root, language, content, query_str)?;
     } else if statement_type == StatementType::If {
-        old_match = get_conditional_statement(
-        root,
-        language,
-        content,
-        query_str,
-    )?; } else if statement_type == StatementType::Conditionals {
+        old_match = get_conditional_statement(root, language, content, query_str)?;
+    } else if statement_type == StatementType::Conditionals {
         return refactor_old_if_else_statement_argumentless(content, root, language, query_str);
     } else if statement_type == StatementType::Else {
         return else_refactor(content, root, language, query_str);
-     }
-    else {
+    } else {
         return None;
     }
-    
+
     let open_brace_at;
     if statement_type == StatementType::If {
         open_brace_at = old_match.keyword_old_range.end + " $TEST {".as_bytes().len();
-    }
-    else {
+    } else {
         open_brace_at = old_match.keyword_old_range.end;
     }
     // this has to have at least one statement, otherwise it wouldn't have matched as argumentless
@@ -1657,34 +1735,35 @@ fn refactor_old_statement_argumentless(content: &str, file_type: FileType, query
     let mut replacement;
     if statement_type == StatementType::If {
         replacement = String::from(" $TEST {");
-    }
-    else {
+    } else {
         replacement = String::from(" {");
     }
     replacement.push_str(newline);
     replacement.push_str(
-        statements
-            .iter()
-            .map(|statement| format!("{statement_indent}{statement}"))
-            .collect::<Vec<_>>()
-            .join(newline)
-            .as_str(),
+        indent_statement_lines(statements.as_slice(), statement_indent.as_str(), newline).as_str(),
     );
     replacement.push_str(newline);
     replacement.push_str(base_indent.as_str());
     replacement.push('}');
 
     let mut updated = content.to_string();
-    updated.replace_range(old_match.keyword_old_range.end..last_statement_end, replacement.as_str());
+    updated.replace_range(
+        old_match.keyword_old_range.end..last_statement_end,
+        replacement.as_str(),
+    );
     Some(updated)
-
 }
 
-/// NOTE: This should only ever be called from refactor_conditionals()
-fn else_refactor(content: &str, root: Node,language: tree_sitter::Language, query_str: &str) -> Option<String> { 
+/// NOTE: This should only ever be called after if/else pairs are refactored.
+fn else_refactor(
+    content: &str,
+    root: Node,
+    language: tree_sitter::Language,
+    query_str: &str,
+) -> Option<String> {
     let old_match = get_else_statement(root, language, content, query_str)?;
     let keyword_start_at = old_match.keyword_old_range.start;
-    let open_brace_at = keyword_start_at + "if $TEST".as_bytes().len();
+    let open_brace_at = keyword_start_at + "if $TEST = 0".as_bytes().len();
     // this has to have at least one statement, otherwise it wouldn't have matched as argumentless
     let last_statement_end = old_match.statement_ranges.last()?.end;
     let newline = detect_newline(content);
@@ -1692,15 +1771,10 @@ fn else_refactor(content: &str, root: Node,language: tree_sitter::Language, quer
     let statement_indent = format!("{base_indent}   ");
     let statements = normalized_statement_lines(content, old_match.statement_ranges.as_slice())?;
 
-    let mut replacement= String::from("if $TEST {");
+    let mut replacement = String::from("if $TEST = 0 {");
     replacement.push_str(newline);
     replacement.push_str(
-        statements
-            .iter()
-            .map(|statement| format!("{statement_indent}{statement}"))
-            .collect::<Vec<_>>()
-            .join(newline)
-            .as_str(),
+        indent_statement_lines(statements.as_slice(), statement_indent.as_str(), newline).as_str(),
     );
     replacement.push_str(newline);
     replacement.push_str(base_indent.as_str());
@@ -1709,19 +1783,17 @@ fn else_refactor(content: &str, root: Node,language: tree_sitter::Language, quer
     let mut updated = content.to_string();
     updated.replace_range(keyword_start_at..last_statement_end, replacement.as_str());
     Some(updated)
-    
 }
 
-// TODO
-// fn refactor_spacing_between_statements_within_block(content: &str, root: Node,language: tree_sitter::Language, query_str: &str) -> Option<String> { 
-//     let old_match = get_conditional_statement(root, language, content, query_str)?;
-//     let last_statement_end = old_match.statement_ranges.last()?.end;
-
-// }
-
-fn refactor_old_if_else_statement_argumentful(content: &str, root: Node, language: tree_sitter::Language, query_str: &str) -> Option<String> {
+fn refactor_old_if_else_statement_argumentful(
+    content: &str,
+    root: Node,
+    language: tree_sitter::Language,
+    query_str: &str,
+) -> Option<String> {
     let old_match = get_if_else_statements(root, language, content, query_str)?;
-    let open_brace_at = old_match.if_statement
+    let open_brace_at = old_match
+        .if_statement
         .last_expression_end_byte
         .unwrap_or(old_match.if_statement.keyword_old_range.end);
     let last_statement_end;
@@ -1733,18 +1805,18 @@ fn refactor_old_if_else_statement_argumentful(content: &str, root: Node, languag
     let newline = detect_newline(content);
     let base_indent = line_indent_before(content, open_brace_at);
     let statement_indent = format!("{base_indent}   ");
-    let if_statements = normalized_statement_lines(content, old_match.if_statement.statement_ranges.as_slice())?;
-    let else_statements = normalized_statement_lines(content, old_match.else_statement.statement_ranges.as_slice())?;
+    let if_statements =
+        normalized_statement_lines(content, old_match.if_statement.statement_ranges.as_slice())?;
+    let else_statements = normalized_statement_lines(
+        content,
+        old_match.else_statement.statement_ranges.as_slice(),
+    )?;
     let if_indent = line_indent_before(content, old_match.if_statement.keyword_old_range.start);
 
     let mut replacement = String::from(" {");
     replacement.push_str(newline);
     replacement.push_str(
-        if_statements
-            .iter()
-            .map(|statement| format!("{statement_indent}{statement}"))
-            .collect::<Vec<_>>()
-            .join(newline)
+        indent_statement_lines(if_statements.as_slice(), statement_indent.as_str(), newline)
             .as_str(),
     );
     replacement.push_str(newline);
@@ -1756,12 +1828,12 @@ fn refactor_old_if_else_statement_argumentful(content: &str, root: Node, languag
     replacement.push_str(" {");
     replacement.push_str(newline);
     replacement.push_str(
-        else_statements
-            .iter()
-            .map(|statement| format!("{statement_indent}{statement}"))
-            .collect::<Vec<_>>()
-            .join(newline)
-            .as_str(),
+        indent_statement_lines(
+            else_statements.as_slice(),
+            statement_indent.as_str(),
+            newline,
+        )
+        .as_str(),
     );
     replacement.push_str(newline);
     replacement.push_str(base_indent.as_str());
@@ -1772,7 +1844,12 @@ fn refactor_old_if_else_statement_argumentful(content: &str, root: Node, languag
     Some(updated)
 }
 
-fn refactor_old_statement_argumentful(content: &str, file_type: FileType, query_str: &str, statement_type: StatementType) -> Option<String> { 
+fn refactor_old_statement_argumentful(
+    content: &str,
+    file_type: FileType,
+    query_str: &str,
+    statement_type: StatementType,
+) -> Option<String> {
     let tree;
     let language: tree_sitter::Language;
     if file_type == FileType::Routine {
@@ -1785,19 +1862,13 @@ fn refactor_old_statement_argumentful(content: &str, file_type: FileType, query_
     let root = tree.root_node();
     let old_match;
     if statement_type == StatementType::For {
-        old_match = get_for_statement(
-        root,
-        language,
-        content,
-        query_str,
-        )?;
-    } else if statement_type == StatementType::If  {
-        old_match = get_conditional_statement(
-        root,
-        language,
-        content,
-        query_str,
-    )?;
+        old_match = get_for_statement(root, language, content, query_str)?;
+    } else if statement_type == StatementType::If {
+        old_match = get_conditional_statement(root, language, content, query_str)?;
+        if old_match.statement_ranges.len() == 0 {
+            // this is a useless if statement, we can remove it
+            return remove_useless_if(content, old_match);
+        }
     } else if statement_type == StatementType::Conditionals {
         return refactor_old_if_else_statement_argumentful(content, root, language, query_str);
     } else {
@@ -1821,12 +1892,7 @@ fn refactor_old_statement_argumentful(content: &str, file_type: FileType, query_
     let mut replacement = String::from(" {");
     replacement.push_str(newline);
     replacement.push_str(
-        statements
-            .iter()
-            .map(|statement| format!("{statement_indent}{statement}"))
-            .collect::<Vec<_>>()
-            .join(newline)
-            .as_str(),
+        indent_statement_lines(statements.as_slice(), statement_indent.as_str(), newline).as_str(),
     );
     replacement.push_str(newline);
     replacement.push_str(base_indent.as_str());
@@ -1839,39 +1905,59 @@ fn refactor_old_statement_argumentful(content: &str, file_type: FileType, query_
 
 fn refactor_old_if_statements(content: &str, file_type: FileType) -> String {
     let mut current = content.to_string();
-    // first refactor if-else argumentful (if has a condition) pairs 
+    // first refactor if-else argumentful (if has a condition) pairs
     let query_str = r#"(source_file
   (statement (command_if (keyword_old_if_refactor)) @command_if)
   .
   (statement (command_else))
 )"#;
-    while let Some(next) = refactor_old_statement_argumentful(current.as_str(), file_type.clone(), query_str, StatementType::Conditionals) {
+    while let Some(next) = refactor_old_statement_argumentful(
+        current.as_str(),
+        file_type.clone(),
+        query_str,
+        StatementType::Conditionals,
+    ) {
         if next == current {
             break;
         }
         current = next;
     }
     let query_str = "(command_if (keyword_old_if_refactor)) @command_if";
-     while let Some(next) = refactor_old_statement_argumentful(current.as_str(), file_type.clone(), query_str, StatementType::If) {
+    while let Some(next) = refactor_old_statement_argumentful(
+        current.as_str(),
+        file_type.clone(),
+        query_str,
+        StatementType::If,
+    ) {
         if next == current {
             break;
         }
         current = next;
     }
-    // refactor if-else argumentless (if has no condition) pairs 
+    // refactor if-else argumentless (if has no condition) pairs
     let query_str = r#"(source_file
   (statement (command_if (keyword_old_if)) @command_if)
   .
   (statement (command_else))
 )"#;
-    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::Conditionals) {
-            if next == current {
-                break;
-            }
-            current = next;
+    while let Some(next) = refactor_old_statement_argumentless(
+        current.as_str(),
+        file_type.clone(),
+        query_str,
+        StatementType::Conditionals,
+    ) {
+        if next == current {
+            break;
+        }
+        current = next;
     }
     let query_str = "(command_if (keyword_old_if)) @command_if";
-    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::If) {
+    while let Some(next) = refactor_old_statement_argumentless(
+        current.as_str(),
+        file_type.clone(),
+        query_str,
+        StatementType::If,
+    ) {
         if next == current {
             break;
         }
@@ -1879,7 +1965,12 @@ fn refactor_old_if_statements(content: &str, file_type: FileType) -> String {
     }
 
     let query_str = "(command_else (keyword_oldelse)) @command_else";
-    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::Else) {
+    while let Some(next) = refactor_old_statement_argumentless(
+        current.as_str(),
+        file_type.clone(),
+        query_str,
+        StatementType::Else,
+    ) {
         if next == current {
             break;
         }
@@ -1891,14 +1982,24 @@ fn refactor_old_if_statements(content: &str, file_type: FileType) -> String {
 fn refactor_old_for_statements(content: &str, file_type: FileType) -> String {
     let mut current = content.to_string();
     let query_str = "(command_for (keyword_old_for_params)) @command_for";
-    while let Some(next) = refactor_old_statement_argumentful(current.as_str(), file_type.clone(), query_str, StatementType::For) {
+    while let Some(next) = refactor_old_statement_argumentful(
+        current.as_str(),
+        file_type.clone(),
+        query_str,
+        StatementType::For,
+    ) {
         if next == current {
             break;
         }
         current = next;
     }
     let query_str = "(command_for (keyword_old_for_no_params)) @command_for";
-    while let Some(next) = refactor_old_statement_argumentless(current.as_str(), file_type.clone(), query_str, StatementType::For) {
+    while let Some(next) = refactor_old_statement_argumentless(
+        current.as_str(),
+        file_type.clone(),
+        query_str,
+        StatementType::For,
+    ) {
         if next == current {
             break;
         }
@@ -1909,15 +2010,27 @@ fn refactor_old_for_statements(content: &str, file_type: FileType) -> String {
 
 pub fn refactor_for_statements(content: &str, file_type: FileType) -> String {
     let updated_content_blocks = refactor_old_for_statements(content, file_type.clone());
-    let updated_content_clean = remove_unreached_code(updated_content_blocks.as_str(), file_type, "(command_for (keyword_for_infinite) @keyword)");
+    let updated_content_clean = remove_unreached_code(
+        updated_content_blocks.as_str(),
+        file_type,
+        "(command_for (keyword_for_infinite) @keyword)",
+    );
     updated_content_clean
-
 }
 
 pub fn refactor_conditionals(content: &str, file_type: FileType) -> String {
-    let updated_content_if_refactored = remove_unreached_code(content, file_type.clone(), "(command_if (old_if_remove) @keyword)");
-    let updated_content_else_refactored = remove_unreached_code(updated_content_if_refactored.as_str(), file_type.clone(), "(command_else (old_else_remove) @keyword)");
-    let updated_final = refactor_old_if_statements(updated_content_else_refactored.as_str(), file_type.clone());
+    let updated_content_if_refactored = remove_unreached_code(
+        content,
+        file_type.clone(),
+        "(command_if (old_if_remove) @keyword)",
+    );
+    let updated_content_else_refactored = remove_unreached_code(
+        updated_content_if_refactored.as_str(),
+        file_type.clone(),
+        "(command_else (old_else_remove) @keyword)",
+    );
+    let updated_final =
+        refactor_old_if_statements(updated_content_else_refactored.as_str(), file_type.clone());
     updated_final
 }
 
@@ -1976,7 +2089,10 @@ fn remove_unreached_code(content: &str, file_type: FileType, query_str: &str) ->
     nodes.sort_by_key(|node| std::cmp::Reverse(node.start_byte()));
 
     for node in nodes {
-        if node.kind() != "old_if_remove" && node.kind() != "keyword_for_infinite" && node.kind() != "old_else_remove" {
+        if node.kind() != "old_if_remove"
+            && node.kind() != "keyword_for_infinite"
+            && node.kind() != "old_else_remove"
+        {
             eprintln!(
                 "Expected node to be marked for removal, but instead it was {:?}",
                 node.kind()
@@ -1988,11 +2104,13 @@ fn remove_unreached_code(content: &str, file_type: FileType, query_str: &str) ->
     updated_string
 }
 
-fn get_for_statement(root: Node,
+fn get_for_statement(
+    root: Node,
     language: tree_sitter::Language,
     content: &str,
-    query_str: &str) -> Option<OldStatement> {
-        let query = Query::new(&language, query_str).ok()?;
+    query_str: &str,
+) -> Option<OldStatement> {
+    let query = Query::new(&language, query_str).ok()?;
     let mut cursor = QueryCursor::new();
 
     let mut iter = cursor.matches(&query, root, content.as_bytes());
@@ -2026,15 +2144,13 @@ fn get_for_statement(root: Node,
                     statement_ranges.push(range);
                 }
                 "keyword_old_for_params" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
-
-
                 }
                 "keyword_old_for_no_params" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
@@ -2058,7 +2174,6 @@ fn get_for_statement(root: Node,
     }
 
     None
-
 }
 
 fn get_if_else_statements(
@@ -2084,19 +2199,26 @@ fn get_if_else_statements(
 
     for node in nodes {
         let Some(statement_node) = node.parent() else {
-            eprintln!("Error: Expected statement node, Failed to find parent node for command_if node");
+            eprintln!(
+                "Error: Expected statement node, Failed to find parent node for command_if node"
+            );
             continue;
         };
         let Some(else_statement_node) = statement_node.next_named_sibling() else {
             eprintln!("Error: Expected else statement node, Failed to find next named sibling for if statement node");
             continue;
         };
-        let Some(else_node) = else_statement_node.named_child(0) else { 
-            eprintln!("Error: Expected else node, Failed to find named child for else statement node");
+        let Some(else_node) = else_statement_node.named_child(0) else {
+            eprintln!(
+                "Error: Expected else node, Failed to find named child for else statement node"
+            );
             continue;
         };
         if else_node.kind() != "command_else" {
-            eprintln!("Expected node to be command_else, but found {:?}", else_node.kind());
+            eprintln!(
+                "Expected node to be command_else, but found {:?}",
+                else_node.kind()
+            );
             continue;
         }
         let command_else_end_byte = else_node.end_byte();
@@ -2119,13 +2241,13 @@ fn get_if_else_statements(
                     statement_ranges.push(range);
                 }
                 "keyword_old_if_refactor" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
                 }
                 "keyword_old_if" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
@@ -2161,7 +2283,7 @@ fn get_if_else_statements(
                     else_statement_ranges.push(range);
                 }
                 "keyword_oldelse" => {
-                    else_keyword_range  = Some(std::ops::Range { 
+                    else_keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
@@ -2183,22 +2305,21 @@ fn get_if_else_statements(
             command_end_byte: command_else_end_byte,
         };
 
-
-       
-        return Some(IfAndElse { if_statement, else_statement });
+        return Some(IfAndElse {
+            if_statement,
+            else_statement,
+        });
     }
 
     None
-
-
-
 }
 
 fn get_else_statement(
     root: Node,
     language: tree_sitter::Language,
     content: &str,
-    query_str: &str) -> Option<OldStatement> {
+    query_str: &str,
+) -> Option<OldStatement> {
     let query = Query::new(&language, query_str).ok()?;
     let mut cursor = QueryCursor::new();
 
@@ -2230,7 +2351,7 @@ fn get_else_statement(
                     else_statement_ranges.push(range);
                 }
                 "keyword_oldelse" => {
-                    else_keyword_range  = Some(std::ops::Range { 
+                    else_keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
@@ -2252,9 +2373,7 @@ fn get_else_statement(
         });
     }
     None
-
 }
-
 
 fn get_conditional_statement(
     root: Node,
@@ -2262,7 +2381,10 @@ fn get_conditional_statement(
     content: &str,
     query_str: &str,
 ) -> Option<OldStatement> {
-    eprintln!("Content {:?}, root {:?}, query_str {:?}", content, root, query_str);
+    eprintln!(
+        "Content {:?}, root {:?}, query_str {:?}",
+        content, root, query_str
+    );
     let query = Query::new(&language, query_str).ok()?;
     let mut cursor = QueryCursor::new();
 
@@ -2291,7 +2413,7 @@ fn get_conditional_statement(
             match child.kind() {
                 "expression" => {
                     expression_end_byte = Some(child.end_byte());
-                },
+                }
                 "bracket" => {
                     expression_end_byte = Some(child.end_byte());
                 }
@@ -2303,25 +2425,25 @@ fn get_conditional_statement(
                     statement_ranges.push(range);
                 }
                 "keyword_old_if_refactor" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
                 }
                 "keyword_old_if" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
                 }
                 "keyword_if" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
-                }, 
+                }
                 "keyword_while" => {
-                    keyword_range  = Some(std::ops::Range { 
+                    keyword_range = Some(std::ops::Range {
                         start: child.start_byte(),
                         end: child.end_byte(),
                     });
@@ -2362,6 +2484,46 @@ pub fn normalized_statement_lines(
     Some(statements)
 }
 
+fn indent_statement_lines(statements: &[String], indent: &str, newline: &str) -> String {
+    statements
+        .iter()
+        .map(|statement| indent_statement(statement.as_str(), indent, newline))
+        .collect::<Vec<_>>()
+        .join(newline)
+}
+
+fn indent_statement(statement: &str, indent: &str, newline: &str) -> String {
+    let lines = statement.split(newline).collect::<Vec<_>>();
+    let nested_base_indent = lines
+        .iter()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| leading_whitespace_len(line))
+        .min()
+        .unwrap_or(0);
+
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let normalized = if index == 0 || nested_base_indent == 0 {
+                *line
+            } else {
+                line.get(nested_base_indent..).unwrap_or("")
+            };
+            format!("{indent}{normalized}")
+        })
+        .collect::<Vec<_>>()
+        .join(newline)
+}
+
+fn leading_whitespace_len(line: &str) -> usize {
+    line.char_indices()
+        .find(|(_, ch)| !ch.is_whitespace())
+        .map(|(index, _)| index)
+        .unwrap_or(line.len())
+}
+
 pub fn line_indent_before(content: &str, byte_index: usize) -> String {
     let line_start = content
         .get(..byte_index)
@@ -2385,7 +2547,9 @@ pub fn line_end_inclusive(content: &str, byte_index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::clear_string_at_byte_range;
+    use super::{clear_string_at_byte_range, xml_objectscript_implementation_ranges};
+    use tree_sitter::Parser;
+    use tree_sitter_xml::LANGUAGE_XML;
 
     #[test]
     fn clear_singular_dot() {
@@ -2415,5 +2579,60 @@ mod tests {
             .expect_err("range should fail on UTF-8 boundary check");
         assert!(err.contains("UTF-8 character boundary"));
         assert_eq!(text, "aéz");
+    }
+
+    #[test]
+    fn xml_objectscript_implementation_ranges_extracts_cdata_body() {
+        let content = r#"<Class>
+<Method name="Test">
+<Implementation><![CDATA[
+set x = 1
+if  {
+]]></Implementation>
+</Method>
+</Class>"#;
+
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANGUAGE_XML.into())
+            .expect("failed to load xml grammar");
+        let tree = parser.parse(content, None).expect("expected xml tree");
+
+        let ranges = xml_objectscript_implementation_ranges(tree.root_node(), content);
+        assert_eq!(ranges.len(), 1);
+
+        let extracted = content
+            .get(ranges[0].start_byte..ranges[0].end_byte)
+            .expect("range should map into source");
+        assert!(extracted.contains("set x = 1"));
+        assert!(extracted.contains("if  {"));
+        assert!(!extracted.contains("<Implementation>"));
+        assert!(!extracted.contains("<![CDATA["));
+    }
+
+    #[test]
+    fn xml_objectscript_implementation_ranges_extracts_chardata_body() {
+        let content = r#"<Class>
+<Method name="Test">
+<Implementation>
+set x = 1
+</Implementation>
+</Method>
+</Class>"#;
+
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANGUAGE_XML.into())
+            .expect("failed to load xml grammar");
+        let tree = parser.parse(content, None).expect("expected xml tree");
+
+        let ranges = xml_objectscript_implementation_ranges(tree.root_node(), content);
+        assert_eq!(ranges.len(), 1);
+
+        let extracted = content
+            .get(ranges[0].start_byte..ranges[0].end_byte)
+            .expect("range should map into source");
+        assert!(extracted.contains("set x = 1"));
+        assert!(!extracted.contains("<Implementation>"));
     }
 }
