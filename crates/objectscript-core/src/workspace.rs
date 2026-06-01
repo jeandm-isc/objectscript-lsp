@@ -3,7 +3,7 @@ use crate::common::{
     find_routine_definition, generic_exit_statements, generic_skipping_statements,
     get_class_name_from_root, get_node_children, get_routine_name_from_root,
     get_string_at_byte_range, initial_build_routine_scope_tree, initial_build_scope_tree,
-    print_statements_exit_method_overrides_fn, refactor_conditionals, refactor_for_statements,
+    print_statements_exit_method_overrides_fn,
 };
 use crate::config::Config;
 use crate::dependency_tracker::{ClassDependencyRef, ClassDependencyTracker, MethodCallSite};
@@ -16,7 +16,10 @@ use crate::parse_structures::{
     PrivateProcedureId, PrivateSubroutineId, PublicMethodId, PublicMethodRef, PublicProcedureId,
     PublicSubroutineId, RefactorLevel, Routine, RoutineId, VarType, Variable,
 };
-use crate::routine::{refactor_old_dotted_do_commands, subroutine_body_nodes};
+use crate::refactor::{
+    refactor_conditionals, refactor_for_statements, refactor_legacy_do_statements,
+};
+use crate::routine::subroutine_body_nodes;
 use crate::scope_structures::{
     ClassGlobalSymbolId, MethodGlobalSymbol, MethodGlobalSymbolId, ProcedureGlobalSymbolId,
     RoutineGlobalSymbolId, SubroutineGlobalSymbolId, VariableGlobalSymbolId,
@@ -216,7 +219,7 @@ impl ProjectData {
                 if filetype != FileType::Routine {
                     return None;
                 }
-                refactor_old_dotted_do_commands(content.as_str())
+                refactor_legacy_do_statements(content.as_str())
             }
             RefactorLevel::Conditionals => {
                 refactor_conditionals(content.as_str(), filetype.clone())
@@ -226,7 +229,7 @@ impl ProjectData {
             }
             RefactorLevel::All => {
                 let content_after_do_refactor = if filetype == FileType::Routine {
-                    refactor_old_dotted_do_commands(content.as_str())
+                    refactor_legacy_do_statements(content.as_str())
                 } else {
                     content.clone()
                 };
@@ -666,12 +669,6 @@ impl ProjectData {
             self.build_inheritance_and_variables(Some(url), Vec::new());
             return;
         }
-        // println!("---------------------------------");
-        // println!("Before Update:");
-        // println!("---------------------------------");
-        // println!("Public Variables: {:#?}", self.pub_var_defs);
-        // println!("Variable Defs in GSM: {:#?}", self.global_semantic_model.variable_defs);
-        // println!("Class Name -> ID {:#?}", self.class_defs);
         let Some(class_name) = get_class_name_from_root(content, tree.root_node()) else {
             eprintln!("Warning: Failed to get class name from root node for file with the following content: {:?}", content);
             generic_exit_statements("ProjectData", "update_document");
@@ -3660,12 +3657,6 @@ impl ProjectData {
     ///
     /// Each returned `(Url, Range)` points to the overriding method's definition location.
     pub fn get_method_overrides(&self, url: Url, method_name: String) -> Vec<(Url, Range)> {
-        // eprintln!("------------------------");
-        // eprintln!(
-        //     "In ProjectData function: get_method_overrides.. for method: {:?}",
-        //     method_name
-        // );
-        // eprintln!();
         let mut locations = Vec::new();
         let method_name_str = method_name.as_str();
         let Some(document) = self.get_document(&url) else {

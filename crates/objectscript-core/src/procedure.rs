@@ -69,6 +69,7 @@ fn get_procedure_name(node: Node, content: &str) -> Option<String> {
     get_string_at_byte_range(content, tag.byte_range())
 }
 
+//
 pub fn initial_build_procedure(node: Node, content: &str) -> Option<(Procedure, Range)> {
     let Some(name) = get_procedure_name(node, content) else {
         generic_exit_statements("Procedure", "initial_build_procedure");
@@ -79,7 +80,6 @@ pub fn initial_build_procedure(node: Node, content: &str) -> Option<(Procedure, 
     let mut public_variables_declared = Vec::new();
     for child in get_node_children(node) {
         match child.kind() {
-            "keyword_public" => is_public = true,
             "tag_with_params" => {
                 if get_node_children(child)
                     .iter()

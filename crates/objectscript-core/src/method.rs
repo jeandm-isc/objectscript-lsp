@@ -61,19 +61,17 @@ pub fn initial_build_method(
                 };
                 method_return_type = find_return_type(typename);
             }
-            "method_keywords" => {
-                let Some((
+            "method_keywords"
+            | "expression_method_keywords"
+            | "call_method_keywords"
+            | "external_method_keywords" => {
+                let (
                     is_procedure_block_val,
                     language_val,
                     codemode_val,
                     is_public_val,
                     public_variables_val,
-                )) = common::handle_method_keywords(node.clone(), content)
-                else {
-                    eprintln!("Info: handle method keywords returned None.");
-                    generic_skipping_statements("initial_build_method", node.kind(), "node");
-                    continue;
-                };
+                ) = common::method_keywords(node.clone(), content);
                 is_procedure_block = is_procedure_block_val;
                 language = language_val;
                 codemode = codemode_val;
@@ -81,8 +79,7 @@ pub fn initial_build_method(
                 public_variables = public_variables_val;
             }
             _ => {
-                eprintln!("Info: Initial build only parses method header definition, not block");
-                generic_skipping_statements("initial_build_method", node.kind(), "node");
+                // only parse the header for initial build
                 continue;
             }
         }

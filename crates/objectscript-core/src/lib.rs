@@ -9,6 +9,7 @@ pub mod method;
 pub mod override_index;
 pub mod parse_structures;
 pub mod procedure;
+pub mod refactor;
 pub mod routine;
 pub mod scope_structures;
 pub mod scope_tree;

@@ -332,27 +332,17 @@ pub struct UnresolvedCallSite {
 }
 
 #[derive(Clone, Debug)]
-pub struct OldDottedDoMatch {
-    pub command_do_range: std::ops::Range<usize>,
-    pub keyword_do_old_range: std::ops::Range<usize>,
-    pub do_statement_after_ranges: Vec<std::ops::Range<usize>>,
-    pub dotted_statement_ranges: Vec<std::ops::Range<usize>>,
-    pub lifted_statement_lines: Vec<String>,
-    pub enclosing_member_range: std::ops::Range<usize>,
-    pub enclosing_member_name: String,
-}
-
 pub struct OldStatement {
     pub last_expression_end_byte: Option<usize>,
+    pub last_expression_end_point: Option<tree_sitter::Point>,
     pub statement_ranges: Vec<std::ops::Range<usize>>,
-    pub keyword_old_range: std::ops::Range<usize>,
-    pub command_end_byte: usize,
+    pub keyword_old_range: tree_sitter::Range,
+    pub command_range: tree_sitter::Range,
+    pub comment_range: Option<tree_sitter::Range>,
+    pub comment_after_last_statement_range: Option<tree_sitter::Range>,
+    pub statements_after: Vec<std::ops::Range<usize>>,
 }
 
-pub struct IfAndElse {
-    pub if_statement: OldStatement,
-    pub else_statement: OldStatement,
-}
 
 #[derive(Clone, Debug)]
 pub struct GeneratedRoutineBlock {

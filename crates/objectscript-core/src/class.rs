@@ -1,5 +1,5 @@
 use crate::common::{
-    generic_exit_statements, generic_skipping_statements, get_keyword, get_node_children,
+    generic_exit_statements, generic_skipping_statements, get_keyword_and_value, get_node_children,
     get_string_at_byte_range,
 };
 use crate::method::initial_build_method;
@@ -150,80 +150,59 @@ impl Class {
         }
     }
 
-    /// Parses class-level keywords and updates `is_procedure_block`, `default_language`,
+    /// Given a class_keywords node,parses class-level keywords
+    /// and updates `is_procedure_block`, `default_language`,
     /// and `inheritance_direction` accordingly.
     ///
     /// Currently recognizes ProcedureBlock, Language (tsql/objectscript), and Inheritance (right).
     /// Unrecognized or unsupported keyword values are logged and skipped.
     fn initial_build_class_keywords(&mut self, node: Node, content: &str) {
         let class_keywords_children = get_node_children(node.clone());
-        let procedure_block = get_keyword("class_keyword", "procedure");
-        let language_keyword = get_keyword("class_keyword", "language");
-        let inheritance_keyword = get_keyword("class_keyword", "inheritance");
-        // each node here is a class_keyword
-        for node in class_keywords_children.iter() {
-            let Some(keyword) = node.named_child(0) else {
-                eprintln!("Failed to get keyword from node");
-                generic_skipping_statements(
-                    "initial_build_class_keywords",
-                    "class keyword",
-                    "node",
-                );
+        for class_keyword in class_keywords_children {
+            let Some(class_keyword_str) =
+                get_string_at_byte_range(content, class_keyword.byte_range())
+            else {
+                eprintln!("Couldn't get string from given byte range");
                 continue;
             };
-            if keyword.kind() == procedure_block {
-                if keyword.named_child_count() == 1 {
+            let (not, keyword_name, values) = get_keyword_and_value(class_keyword_str.as_str());
+            if keyword_name == "procedureblock" {
+                if not {
                     self.is_procedure_block = Some(false);
                 } else {
                     self.is_procedure_block = Some(true);
                 }
-            } else if keyword.kind() == language_keyword {
-                if let Some(rhs) = keyword.named_child(0) {
-                    if let Some(text) = get_string_at_byte_range(content, rhs.byte_range()) {
-                        if text.eq_ignore_ascii_case("tsql") {
-                            self.default_language = Some(Language::TSql);
-                        } else if text.eq_ignore_ascii_case("objectscript") {
-                            self.default_language = Some(Language::Objectscript);
-                        } else {
-                            if let Some(s) = get_string_at_byte_range(content, keyword.byte_range())
-                            {
-                                eprintln!(
-                                    "Language specified for keyword {:?} is not implemented",
-                                    s
-                                );
-                                generic_skipping_statements(
-                                    "initial_build_class_keywords",
-                                    keyword.kind(),
-                                    "node",
-                                );
-                                continue;
-                            } else {
-                                eprintln!("Failed to get text for keyword {:?}", text);
-                                generic_skipping_statements(
-                                    "initial_build_class_keywords",
-                                    keyword.kind(),
-                                    "node",
-                                );
-                                continue;
-                            }
-                        }
-                    }
+            } else if keyword_name == "language" {
+                let Some(value) = values.get(0).copied() else {
+                    eprintln!("Expected a value for language keyword, got: None");
+                    continue;
+                };
+                if value == "objectscript" {
+                    self.default_language = Some(Language::Objectscript);
+                } else if value == "tsql" {
+                    self.default_language = Some(Language::TSql);
+                } else {
+                    eprintln!(
+                        "Expected class keyword language to be 'objectscript' or 'tsql', got: {}",
+                        value
+                    );
+                    continue;
                 }
-            } else if keyword.kind() == inheritance_keyword {
-                if let Some(keyword_child) = keyword.named_child(0) {
-                    if let Some(text) = content.get(keyword_child.byte_range()) {
-                        if text.eq_ignore_ascii_case("right") {
-                            self.inheritance_direction = "right".to_string();
-                        }
-                    } else {
-                        eprintln!("Couldn't get text for inheritance keyword");
-                        generic_skipping_statements(
-                            "initial_build_class_keywords",
-                            keyword.kind(),
-                            "node",
-                        );
-                        continue;
-                    }
+            } else if keyword_name == "inheritance" {
+                let Some(value) = values.get(0).copied() else {
+                    eprintln!("Expected a value for inheritance keyword, got: None");
+                    continue;
+                };
+                if value == "right" {
+                    self.inheritance_direction = "right".to_string();
+                } else if value == "left" {
+                    self.inheritance_direction = "left".to_string();
+                } else {
+                    eprintln!(
+                        "Expected class keyword inheritance to be 'right' or 'left', got: {}",
+                        value
+                    );
+                    continue;
                 }
             }
         }

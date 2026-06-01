@@ -1,0 +1,57 @@
+ROUTINE test
+
+PRTDR00
+    ; IG 06/03/99 ; Doctor's reports (main routine)
+
+SrcVer
+    ;; $Id: //trak/lab/releases/L2016/12/rtn/prt/PRTDR00.rtn#3 $
+    Q
+
+TCLGeneric
+
+SSUser
+
+EPVisitNumber
+
+EPVisitTestSet
+
+CTTestSet
+
+CTDoctor
+
+CTHospital
+    ; parameters :	1.type (U/CU/C/D/V/CP)
+    ;				2.courier run/user
+    ;				3.episode to print
+    ;				4.master episode (for discharge summary)
+    ;				5.(for discharge summary)
+    ;				6.IP only
+    ;				7.
+
+CREATE(REPID,PAR,USER,%msql)
+    ; Create report
+    n (REPID,PAR,USER,%msql)
+    k ^TMP($zn,$j),^||TMP($zn,$j,"tempData")
+    d INIT,BODY
+    i PAR1="CP" s PAR2=$p(PAR2,"-")
+    ; find report parameter to save against events for an episode
+    s eventParam=PAR1_"-"_PAR2
+    i PAR1="CU" s eventParam="U-"_$p(PAR2,"||",2)
+    i PAR1="D" s eventParam=PAR1_"-"_PAR5
+    i PAR1="V" s eventParam="View episode "_$p(PAR2,"-",3)
+    d PRINT
+
+CREND
+    i '$$select^LVBPRPR(REPID) do CRENDSubroutine1 i $$update^LVBPRPR(REPID)
+    k ^TMP($zn,$j),^TMP("PRTREP00",$j),^TMP("REPORT",$j),^||TMP($zn,$j,"tempData")
+    q
+    ; initialize parameters
+
+CRENDSubroutine1
+    s PLIST(12)=PAR1_"-"_PAR2_"-"_count
+    i PAR1="U" s PLIST(11)=PAR2
+    i PAR1="CU" s PLIST(12)="U-"_$p(PAR2,"||",2)_"-"_count,PLIST(11)=$p(PAR2,"||",2)
+    i PAR1="D" s PLIST(12)=PAR1_"-"_PAR5
+    i PAR1="V" s PLIST(12)="View episode "_$p(PAR2,"-",3)
+    i PAR6="Y" s PLIST(15)="H"
+    quit

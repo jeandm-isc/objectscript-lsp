@@ -375,6 +375,7 @@ name = "objectscript-core"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
@@ -523,9 +524,9 @@ dependencies = [
 
 [[package]]
 name = "regex"
-version = "1.12.2"
+version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "843bc0191f75f3e22651ae5f1e72939ab2f72a4bc30fa80a066bd66edefc24d4"
+checksum = "e10754a14b9137dd7b1e3e5b0493cc9171fdd105e0ab477f51b72e7f3ac0e276"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -835,9 +836,9 @@ checksum = "c4013970217383f67b18aef68f6fb2e8d409bc5755227092d32efb0422ba24b8"
 
 [[package]]
 name = "tree-sitter-objectscript"
-version = "1.7.13"
+version = "1.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f422a51828abd22012e2a3993b7c1c8de1d2975b30b3f314c7f6bb0a92299fcb"
+checksum = "4200d17a68d58ddc2a6cc363057500682c3896b25c84126c75434c094281d59c"
 dependencies = [
  "cc",
  "tree-sitter",
@@ -846,9 +847,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-objectscript-playground"
-version = "1.7.13"
+version = "1.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87f2f0bd5be8f3c10e39b5ecdf34c28c41b7c89e8012ead1506e1d0a22a7fd0c"
+checksum = "ad56b0fbcef14b259da3a2415c1fde2e666464b5cd723348951980710ab8f037"
 dependencies = [
  "cc",
  "tree-sitter",
@@ -857,9 +858,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-objectscript-routine"
-version = "1.7.13"
+version = "1.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f9b96e5856cf143dc29f2cf5aab9b16188da9aa334b473a77833e60a485e7a"
+checksum = "871c3661b6dd7328ec6dca3f0095f750b418431ac9ef93c297a3dafe8e5587ce"
 dependencies = [
  "cc",
  "tree-sitter",

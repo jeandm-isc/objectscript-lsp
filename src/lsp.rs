@@ -1086,10 +1086,8 @@ impl LanguageServer for BackendWrapper {
                 String::new()
             };
 
-            // Apply ranged changes to the base text (Zed may send initial full contents as range edit).
             for change in &params.content_changes {
                 let Some(range) = change.range else {
-                    // (Zed likely won't do this, but handle it anyway)
                     text = change.text.clone();
                     continue;
                 };
@@ -1461,7 +1459,8 @@ set = 1
             .get_document_info(&uri)
             .expect("missing stored xml document");
 
-        let ranges = super::xml_objectscript_implementation_ranges(tree.root_node(), &stored_content);
+        let ranges =
+            super::xml_objectscript_implementation_ranges(tree.root_node(), &stored_content);
         assert!(
             !ranges.is_empty(),
             "expected injection ranges, xml tree was:\n{}",
@@ -1560,7 +1559,7 @@ set = 1
             .unwrap()
             .join("objectscript-tests")
             .join("routines");
-        let test_mac_url = Url::from_file_path(project_root.join("test.mac")).unwrap();
+        let test_mac_url = Url::from_file_path(project_root.join("test-refactor-do.mac")).unwrap();
 
         let (backend, uri) = setup_backend_and_workspace(project_root).await;
         let project = backend.get_project(&uri).expect("missing project state");
@@ -1576,7 +1575,7 @@ set = 1
             .unwrap()
             .join("objectscript-tests")
             .join("routines");
-        let test_mac_url = Url::from_file_path(project_root.join("test.mac")).unwrap();
+        let test_mac_url = Url::from_file_path(project_root.join("test-refactor-do.mac")).unwrap();
 
         let (backend, uri) = setup_backend_and_workspace(project_root).await;
         let project = backend.get_project(&uri).expect("missing project state");

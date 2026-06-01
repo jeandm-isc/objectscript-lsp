@@ -1,13 +1,12 @@
 #[cfg(test)]
 mod tests {
     use crate::backend_testing::BackendTester;
-    use crate::common::diagnostic_message;
     use objectscript_core::common::{
-        collect_error_nodes, get_node_children, handle_method_keywords, pretty_print_tree,
-        refactor_conditionals,
+        collect_error_nodes, get_keyword_and_value, get_node_children, method_keywords,
+        pretty_print_tree,
     };
-    use objectscript_core::parse_structures::{CodeMode, FileType, Language, RefactorLevel};
-    use objectscript_core::routine::refactor_old_dotted_do_commands;
+    use objectscript_core::parse_structures::{FileType, Language, RefactorLevel};
+    use objectscript_core::refactor::{refactor_legacy_do_statements, refactor_conditionals};
     use objectscript_core::workspace::ProjectState;
     use std::collections::HashSet;
     use std::env;
@@ -46,7 +45,6 @@ mod tests {
         let backend = BackendTester::new();
         let uri = Url::from_file_path(project_root).unwrap();
         backend.add_project(uri.clone(), state);
-        // println!("{:#?}", backend);
 
         let _ = backend.index_workspace(&uri).await;
         (backend, uri)
@@ -94,7 +92,6 @@ mod tests {
             "global_semantic_model: {:#?}",
             project_data.global_semantic_model
         );
-        println!("===========================================");
     }
 
     fn point_for_substring_n(content: &str, needle: &str, occurrence: usize) -> Point {
@@ -138,14 +135,25 @@ mod tests {
     }
 
     #[test]
-    fn parse_testing_routine() {
-        let source = r#"
-heyyy() methodimpl {
-
-        }
-        "#;
-        let tree = parse_routine(source);
-        println!("{}", pretty_print_tree(&tree, source))
+    fn test_get_keyword_and_value() {
+        let (not, keyword, values) = get_keyword_and_value("ClientDataType = longvarchar");
+        let value = values.get(0).copied();
+        assert!(!not);
+        assert_eq!(keyword, "clientdatatype");
+        assert_eq!(value, Some("longvarchar"));
+        let (not, keyword, values) = get_keyword_and_value("ClientDataType=longvarchar");
+        let value = values.get(0).copied();
+        assert!(!not);
+        assert_eq!(keyword, "clientdatatype");
+        assert_eq!(value, Some("longvarchar"));
+        let (not, keyword, values) = get_keyword_and_value("ProcedureBlock = 1");
+        let value = values.get(0).copied();
+        assert!(!not);
+        assert_eq!(keyword, "procedureblock");
+        assert_eq!(value, Some("1"));
+        let (not, keyword, _) = get_keyword_and_value("Not ProcedureBlock");
+        assert!(not);
+        assert_eq!(keyword, "procedureblock");
     }
 
     #[test]
@@ -160,25 +168,18 @@ heyyy() methodimpl {
         }
         "#;
         let tree = parse_cls(code);
-        let node = tree
-            .root_node()
-            .named_child(0)
-            .unwrap()
-            .named_child(2)
-            .unwrap()
-            .named_child(0)
-            .unwrap()
-            .named_child(0)
-            .unwrap()
-            .named_child(1)
-            .unwrap()
-            .named_child(2)
-            .unwrap();
-        let result = handle_method_keywords(node, code);
+        let query_str = "(method_keywords) @method_keyword";
+        let language = LANGUAGE_OBJECTSCRIPT_UDL.into();
+        let query = Query::new(&language, query_str).unwrap();
+        let mut cursor = QueryCursor::new();
+        let mut iter: tree_sitter::QueryMatches<'_, '_, &[u8], &[u8]> = cursor.matches(&query, tree.root_node(), code.as_bytes());
+        if let Some(m) = iter.next() {
+            let method_keywords_node = m.captures[0].node;
+            let result = method_keywords(method_keywords_node, code);
         assert_eq!(
             result,
-            Some((Some(true), None, Some(CodeMode::Code), true, Vec::new()))
-        );
+            (Some(true), None, None, true, Vec::new()));
+        }
     }
 
     #[tokio::test]
@@ -608,15 +609,100 @@ heyyy() methodimpl {
     }
 
     #[tokio::test]
+    async fn test_nested_refactor() {
+        let test_route = env::current_dir()
+            .unwrap()
+            .join("objectscript-tests")
+            .join("nested_dots");
+        let actual_result_path = test_route.join("test-nested-refactor-actual.mac");
+        let expected_result_path = test_route.join("test-nested-refactor-expected.mac");
+        let test_mac_path = test_route.join("test-nested-refactor.mac");
+        let test_mac_url = Url::from_file_path(&test_mac_path).unwrap();
+        let (backend, uri) = setup_backend_and_workspace(test_route).await;
+        let project_state = backend.get_project(&uri).expect("missing project state");
+        let project_data = project_state.data.read();
+        let refactored = project_data
+            .refactor(RefactorLevel::DoCommands)
+            .into_iter()
+            .find_map(|(content, url)| (url == test_mac_url).then_some(content))
+            .expect("missing planned refactor for test_nested_refactor.mac");
+        std::fs::write(&actual_result_path, &refactored).unwrap();
+        let actual_contents =
+            std::fs::read_to_string(&actual_result_path).unwrap();
+        let expected_contents =
+            std::fs::read_to_string(expected_result_path).unwrap();
+        assert_eq!(actual_contents, expected_contents)
+
+    }
+
+    #[tokio::test]
+    async fn test_dotted_block() {
+        let test_route = env::current_dir()
+            .unwrap()
+            .join("objectscript-tests")
+            .join("dotted-block");
+        let actual_result_path = test_route.join("test-dotted-block-actual.mac");
+        let expected_result_path = test_route.join("test-dotted-block-expected.mac");
+        let _ = std::fs::remove_file(&actual_result_path);
+        let test_mac_path = test_route.join("test-dotted-block.mac");
+        let test_mac_url = Url::from_file_path(&test_mac_path).unwrap();
+        let (backend, uri) = setup_backend_and_workspace(test_route).await;
+        let project_state = backend.get_project(&uri).expect("missing project state");
+        let project_data = project_state.data.read();
+        let refactored = project_data
+            .refactor(RefactorLevel::DoCommands)
+            .into_iter()
+            .find_map(|(content, url)| (url == test_mac_url).then_some(content))
+            .expect("missing planned refactor for test_dotted_block.mac");
+        std::fs::write(&actual_result_path, &refactored).unwrap();
+        let actual_contents =
+            std::fs::read_to_string(&actual_result_path).unwrap();
+        let expected_contents =
+            std::fs::read_to_string(expected_result_path).unwrap();
+        assert_eq!(expected_contents, actual_contents);
+    }
+
+    #[tokio::test]
+    async fn test_large_dotted_statements() {
+        let routines_root = env::current_dir()
+            .unwrap()
+            .join("objectscript-tests")
+            .join("local");
+        let actual_result_path = routines_root.join("test-large-dotted-statements-actual.mac");
+        let expected_result_path = routines_root.join("test-large-dotted-statements-expected.mac");
+        let _ = std::fs::remove_file(&actual_result_path);
+        let test_mac_path = routines_root.join("test-large-dotted-statements.mac");
+        let test_mac_url = Url::from_file_path(&test_mac_path).unwrap();
+        let (backend, uri) = setup_backend_and_workspace(routines_root).await;
+        let project_state = backend.get_project(&uri).expect("missing project state");
+        let project_data = project_state.data.read();
+        let refactored = project_data
+            .refactor(RefactorLevel::DoCommands)
+            .into_iter()
+            .find_map(|(content, url)| (url == test_mac_url).then_some(content))
+            .expect("missing planned refactor for test-refactor-do.mac");
+        std::fs::write(&actual_result_path, &refactored).unwrap();
+        let actual_content =
+            std::fs::read_to_string(&actual_result_path).unwrap();
+        let expected_content =
+            std::fs::read_to_string(&expected_result_path).unwrap();
+        assert_eq!(
+            actual_content,
+            expected_content,
+        );
+
+    }
+
+    #[tokio::test]
     async fn test_refactor_do() {
         let routines_root = env::current_dir()
             .unwrap()
             .join("objectscript-tests")
             .join("routines");
-        let actual_result_path = routines_root.join("test-actual-result.mac");
+        let actual_result_path = routines_root.join("test-refactor-do-actual.mac");
         let _ = std::fs::remove_file(&actual_result_path);
 
-        let test_mac_path = routines_root.join("test.mac");
+        let test_mac_path = routines_root.join("test-refactor-do.mac");
         let test_mac_url = Url::from_file_path(&test_mac_path).unwrap();
 
         let (backend, uri) = setup_backend_and_workspace(routines_root).await;
@@ -626,11 +712,11 @@ heyyy() methodimpl {
             .refactor(RefactorLevel::DoCommands)
             .into_iter()
             .find_map(|(content, url)| (url == test_mac_url).then_some(content))
-            .expect("missing planned refactor for test.mac");
+            .expect("missing planned refactor for test-refactor-do.mac");
         let tree = parse_routine(refactored.as_str());
         std::fs::write(&actual_result_path, &refactored).unwrap();
         let contents =
-            std::fs::read_to_string("objectscript-tests/routines/test-expected-one.mac").unwrap();
+            std::fs::read_to_string("objectscript-tests/routines/test-refactor-do-expected.mac").unwrap();
         let expected_tree = parse_routine(contents.as_str());
         assert_eq!(
             tree.root_node().to_sexp(),
@@ -663,31 +749,31 @@ after
         let expected = r#"ROUTINE test
 
 check() private
- set x = 2
- set y = 5
- i x = 2 d checkSubroutine1 d okay
-  w !,"again x=",x
-  w !,"y=",y
-  w !,"leaving"
-  quit
-
-checkSubroutine
- new x
- set x = 250
- quit
-
+    set x = 2
+    set y = 5
+    i x = 2 do checkSubroutine1 d okay
+    w !,"again x=",x
+    w !,"y=",y
+    w !,"leaving"
+    quit
 
 checkSubroutine1
- set x = 1.2
- set y = 1.2
- w !,"goodbye" d checkSubroutine
- quit
+    set x = 1.2
+    set y = 1.2
+    w !,"goodbye"
+    do checkSubroutine2
+    quit
+
+checkSubroutine2
+    new x
+    set x = 250
+    quit
 
 after
- quit
+    quit
 "#;
 
-        let actual = refactor_old_dotted_do_commands(input);
+        let actual = refactor_legacy_do_statements(input);
         assert_eq!(actual, expected);
     }
 
@@ -735,30 +821,6 @@ check()
 
         let actual = refactor_conditionals(input, FileType::Routine);
         assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn query_dotted_statements() {
-        let contents = std::fs::read_to_string("objectscript-tests/routines/test.mac").unwrap();
-        let language = LANGUAGE_OBJECTSCRIPT_ROUTINE.into();
-        let tree = parse_routine(contents.as_str());
-
-        let query = Query::new(&language, "(command_do (keyword_do_old)) @do_command").unwrap();
-        let mut cursor = QueryCursor::new();
-        let match_count = cursor
-            .matches(&query, tree.root_node(), contents.as_bytes())
-            .count();
-
-        println!("match_count = {}", match_count);
-
-        let mut captures = cursor.captures(&query, tree.root_node(), contents.as_bytes());
-        while let Some((mat, capture_index)) = captures.next() {
-            let capture = mat.captures[*capture_index];
-            println!("CAPTURE= {:?}", capture);
-            // Use capture_name and capture.node
-            let content = contents.as_str().get(capture.node.byte_range()).unwrap();
-            println!("CONTENT = {:?}", content)
-        }
     }
 
     #[tokio::test]
